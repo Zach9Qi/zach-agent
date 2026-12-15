@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use agent_core::{
-    AgentEvent, BoxFuture, CoreError, Hook, ModelRequest, ModelStreamEvent, duration_to_ms,
-    is_first_token_event, lock_unpoisoned,
+    AgentEvent, BoxFuture, CoreError, Hook, ModelRequest, ModelStreamEvent, RetryResolution,
+    duration_to_ms, is_first_token_event, lock_unpoisoned,
 };
 
 use crate::dto::{
@@ -19,6 +19,7 @@ struct LiveModelProgressState {
     step_started: Option<Instant>,
     initial_model: Option<String>,
     model_started: Option<Instant>,
+    rewritten_model: Option<String>,
     pending_rewritten_model: Option<String>,
     first_token_sent: bool,
 }
@@ -29,8 +30,20 @@ impl LiveModelProgressState {
         self.step_started = Some(Instant::now());
         self.initial_model = initial_model;
         self.model_started = None;
+        self.rewritten_model = None;
         self.pending_rewritten_model = None;
         self.first_token_sent = false;
+    }
+
+    fn reset_attempt_timing(&mut self, restart_clock: bool) {
+        self.first_token_sent = false;
+        if restart_clock {
+            self.model_started = Some(Instant::now());
+            self.pending_rewritten_model = self.rewritten_model.clone();
+        } else {
+            self.model_started = None;
+            self.pending_rewritten_model = None;
+        }
     }
 }
 
@@ -49,9 +62,12 @@ impl Hook for LiveModelProgressHook {
         if guard.step_index != Some(step_index) {
             guard.reset_step(step_index, None);
         }
-        guard.model_started = Some(Instant::now());
-        guard.pending_rewritten_model = rewritten
+        let rewritten_diff = rewritten
             .filter(|candidate| guard.initial_model.as_deref() != Some(candidate.as_str()));
+        guard.model_started = Some(Instant::now());
+        guard.first_token_sent = false;
+        guard.rewritten_model = rewritten_diff.clone();
+        guard.pending_rewritten_model = rewritten_diff;
         drop(guard);
         Box::pin(std::future::ready(Ok(())))
     }
@@ -93,14 +109,48 @@ impl LiveModelProgressTracker {
                 drop(guard);
                 project_agent_event(event).into_iter().collect()
             }
+            AgentEvent::StepAttemptFailed { step_index, .. }
+            | AgentEvent::StepRetryScheduled { step_index, .. } => {
+                let mut guard = lock_unpoisoned(&self.state);
+                if guard.step_index == Some(*step_index) {
+                    guard.reset_attempt_timing(false);
+                }
+                drop(guard);
+                project_agent_event(event).into_iter().collect()
+            }
+            AgentEvent::StepRetryResolved {
+                step_index,
+                resolution,
+                ..
+            } => {
+                let mut guard = lock_unpoisoned(&self.state);
+                if guard.step_index == Some(*step_index) {
+                    // 下一次尝试紧随 StepRetryResolved 启动（不会重跑 before_model），在此重新启表并恢复改模快照。
+                    let restart = matches!(
+                        resolution,
+                        RetryResolution::Triggered | RetryResolution::SkippedWait
+                    );
+                    guard.reset_attempt_timing(restart);
+                }
+                drop(guard);
+                project_agent_event(event).into_iter().collect()
+            }
             AgentEvent::ModelStream {
                 step_index,
                 event: stream_event,
                 ..
             } => self.project_model_stream(*step_index, event, stream_event),
-            AgentEvent::ModelCompleted { .. } | AgentEvent::StepFinished { .. } => {
+            AgentEvent::ModelCompleted { .. } => {
                 let mut guard = lock_unpoisoned(&self.state);
                 guard.model_started = None;
+                guard.pending_rewritten_model = None;
+                drop(guard);
+                project_agent_event(event).into_iter().collect()
+            }
+            AgentEvent::StepFinished { .. } => {
+                let mut guard = lock_unpoisoned(&self.state);
+                guard.model_started = None;
+                guard.rewritten_model = None;
                 guard.pending_rewritten_model = None;
                 drop(guard);
                 project_agent_event(event).into_iter().collect()

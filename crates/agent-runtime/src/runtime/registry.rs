@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::sync::Weak;
 use std::sync::{Arc, Mutex};
 
-use agent_core::{ApprovalBroker, CancelSource, CancelToken, ShellKind, lock_unpoisoned};
+use agent_core::{
+    ApprovalBroker, CancelSource, CancelToken, RunControl, ShellKind, lock_unpoisoned,
+};
 
 use crate::dto::IpcError;
 
@@ -32,7 +34,7 @@ pub(super) struct RunningApprovalSlot {
 enum SessionSlot {
     Running {
         run_id: String,
-        cancel: CancelSource,
+        control: Arc<RunControl>,
         approval_broker: Arc<ApprovalBroker>,
         approval_context: Option<RunApprovalContext>,
         /// 单次运行专属的异步审批裁决串行锁：随 `Running` 槽位创建与释放，兼容 `policy_write_lock` await。
@@ -187,28 +189,28 @@ impl RunRegistry {
         Self::default()
     }
 
-    /// 抢占指定会话的运行槽位并绑定本次运行专属 `Arc<ApprovalBroker>` 与 `resolve_lock`；
+    /// 抢占指定会话的运行槽位并绑定本次运行专属 `Arc<RunControl>`、`Arc<ApprovalBroker>` 与 `resolve_lock`；
     /// 若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
     pub fn try_acquire(
         &self,
         session_id: &str,
         run_id: &str,
-    ) -> Result<(CancelSource, Arc<ApprovalBroker>), IpcError> {
+    ) -> Result<(Arc<RunControl>, Arc<ApprovalBroker>), IpcError> {
         let mut guard = lock_unpoisoned(&self.active);
         reject_if_busy(&guard, session_id, "发起新运行")?;
-        let cancel = CancelSource::new();
+        let control = Arc::new(RunControl::new());
         let approval_broker = Arc::new(ApprovalBroker::new());
         guard.insert(
             session_id.to_owned(),
             SessionSlot::Running {
                 run_id: run_id.to_owned(),
-                cancel: cancel.clone(),
+                control: Arc::clone(&control),
                 approval_broker: Arc::clone(&approval_broker),
                 approval_context: None,
                 resolve_lock: Arc::new(tokio::sync::Mutex::new(())),
             },
         );
-        Ok((cancel, approval_broker))
+        Ok((control, approval_broker))
     }
 
     /// 抢占指定会话的压缩独占槽位；若该会话处于任意活跃态，立即返回 `RUN_ALREADY_ACTIVE`。
@@ -393,32 +395,67 @@ impl RunRegistry {
     /// 触发目标活跃运行或压缩任务的取消信号（幂等）；未找到、处于删除/工作区更新/回退态或 ID 不匹配时返回 `false`。
     #[must_use]
     pub fn cancel(&self, session_id: &str, run_id: Option<&str>) -> bool {
+        enum CancelTarget {
+            Running(Arc<RunControl>),
+            Compacting(CancelSource),
+        }
+
         let target = {
             let guard = lock_unpoisoned(&self.active);
             guard.get(session_id).and_then(|slot| match slot {
                 SessionSlot::Running {
                     run_id: current,
-                    cancel,
+                    control,
                     ..
+                } if run_id.is_none_or(|expected| current == expected) => {
+                    Some(CancelTarget::Running(Arc::clone(control)))
                 }
-                | SessionSlot::Compacting {
+                SessionSlot::Compacting {
                     compaction_id: current,
                     cancel,
-                } => {
-                    let id_matches = run_id.is_none_or(|expected| current == expected);
-                    id_matches.then(|| cancel.clone())
+                } if run_id.is_none_or(|expected| current == expected) => {
+                    Some(CancelTarget::Compacting(cancel.clone()))
                 }
-                SessionSlot::Deleting | SessionSlot::UpdatingWorkspace | SessionSlot::Rewinding => {
-                    None
-                }
+                _ => None,
             })
         };
-        if let Some(cancel) = target {
-            cancel.cancel();
-            true
-        } else {
-            false
+        match target {
+            Some(CancelTarget::Running(control)) => {
+                control.cancel();
+                true
+            }
+            Some(CancelTarget::Compacting(cancel)) => {
+                cancel.cancel();
+                true
+            }
+            None => false,
         }
+    }
+
+    /// 跳过目标活跃运行当前代的重试退避等待并立即唤醒重试循环（先释放槽位锁再触发唤醒）；
+    /// 非 `Running`、ID 不匹配或当前不在活跃退避等待期时返回 `false`。
+    #[must_use]
+    pub fn skip_retry_wait(&self, session_id: &str, run_id: Option<&str>) -> bool {
+        let target = {
+            let guard = lock_unpoisoned(&self.active);
+            match guard.get(session_id) {
+                Some(SessionSlot::Running {
+                    run_id: current,
+                    control,
+                    ..
+                }) if run_id.is_none_or(|expected| current == expected) => {
+                    Some(Arc::clone(control))
+                }
+                _ => None,
+            }
+        };
+        target.is_some_and(|control| control.skip_retry_wait())
+    }
+
+    /// 查询指定会话当前是否被任意独占活动槽位占用（`Running`/`Compacting`/`Deleting`/`UpdatingWorkspace`/`Rewinding`）。
+    #[must_use]
+    pub fn has_active_slot(&self, session_id: &str) -> bool {
+        lock_unpoisoned(&self.active).contains_key(session_id)
     }
 
     /// 查询指定会话当前是否被活跃运行（`Running`）占用。

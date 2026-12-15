@@ -9,7 +9,21 @@ export type ApprovalDecision =
 
 export type ApprovalMode = "read_only" | "auto_edit" | "full_auto";
 
-export type IpcError = { code: IpcErrorCode; message: string; retryable: boolean };
+export type ErrorCategoryDto =
+  | "transient"
+  | "rate_limited"
+  | "auth"
+  | "billing"
+  | "context_overflow"
+  | "fatal";
+
+export type IpcError = {
+  code: IpcErrorCode;
+  message: string;
+  retryable: boolean;
+  category?: ErrorCategoryDto;
+  retryAfterMs?: number;
+};
 
 export type IpcErrorCode =
   | "INVALID_INPUT"

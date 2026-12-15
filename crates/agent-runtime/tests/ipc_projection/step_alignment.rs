@@ -1,10 +1,11 @@
 use agent_core::{
     ContentBlock, Role, RunOutcome, StopReason, StoredMessage, TokenUsage, ToolResultContent,
-    TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus, TurnOutcomeRecord,
+    TraceAttemptRecord, TraceAttemptStatus, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus, TurnOutcomeRecord,
 };
 use agent_runtime::{
-    ChatMessageRoleDto, RunFinishedOutcomeDto, ToolResultContentDto, TraceStepStatusDto,
-    project_session_detail,
+    ChatMessageRoleDto, RunFinishedOutcomeDto, ToolResultContentDto, TraceAttemptStatusDto,
+    TraceStepStatusDto, is_session_resumable, project_session_detail,
 };
 use serde_json::json;
 
@@ -963,4 +964,322 @@ fn active_in_progress_turn_omits_terminal_status_while_preserving_prior_turns() 
         Some(RunFinishedOutcomeDto::Cancelled)
     );
     assert_eq!(ended_from_record.messages[3].created_at_ms, 42);
+}
+
+#[test]
+fn resumable_projection_matches_four_interrupted_modes_and_guards_non_resumable_cases() {
+    let assistant_text = |id: &str, seq: u64, text: &str| {
+        stored(
+            id,
+            seq,
+            Role::Assistant,
+            vec![ContentBlock::Text { text: text.into() }],
+        )
+    };
+    let tool_msg = |id: &str, seq: u64, tool_use_id: &str| {
+        stored(
+            id,
+            seq,
+            Role::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: tool_use_id.into(),
+                content: vec![ToolResultContent::Text("ok".into())],
+                is_error: false,
+            }],
+        )
+    };
+    let assistant_tool = |id: &str, seq: u64, tool_use_id: &str| {
+        stored(
+            id,
+            seq,
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: tool_use_id.into(),
+                name: "read".into(),
+                input: json!({"path": "a.rs"}),
+            }],
+        )
+    };
+
+    // 1. 空会话与常规已完成会话不可续跑
+    let empty_detail = project_session_detail(plain_session(), &[], &[], &[], false);
+    assert!(!empty_detail.resumable);
+    assert!(!is_session_resumable(&[], &[], &[], false));
+
+    let completed_msgs = vec![user_q("u0", 0), assistant_text("a1", 1, "done")];
+    let completed_trace = trace_from(&TraceSpec {
+        run: "r0",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    let completed_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r0".into(),
+        outcome: RunOutcome::Completed,
+        finished_at_ms: 15,
+    };
+    let done_detail = project_session_detail(
+        plain_session(),
+        &completed_msgs,
+        std::slice::from_ref(&completed_trace),
+        std::slice::from_ref(&completed_outcome),
+        false,
+    );
+    assert!(!done_detail.resumable);
+
+    // 2. Turn 0 Completed + Turn 1 落盘 User 后即崩溃（无 trace 与 turn_outcomes）→ 可续跑
+    let mut crash_turn1_msgs = completed_msgs.clone();
+    crash_turn1_msgs.push(user_q("u2", 2));
+    let crash_detail = project_session_detail(
+        plain_session(),
+        &crash_turn1_msgs,
+        std::slice::from_ref(&completed_trace),
+        std::slice::from_ref(&completed_outcome),
+        false,
+    );
+    assert!(
+        crash_detail.resumable,
+        "Turn 0 Completed 后 Turn 1 落盘 User 即崩溃必须判定为可续跑"
+    );
+    assert!(is_session_resumable(
+        &crash_turn1_msgs,
+        std::slice::from_ref(&completed_trace),
+        std::slice::from_ref(&completed_outcome),
+        false
+    ));
+    // 活跃独占槽位占用时不可续跑
+    let active_crash = project_session_detail(
+        plain_session(),
+        &crash_turn1_msgs,
+        std::slice::from_ref(&completed_trace),
+        std::slice::from_ref(&completed_outcome),
+        true,
+    );
+    assert!(!active_crash.resumable);
+
+    // 3. MaxTokens 补写 [Assistant, Tool] 且已 Completed → 不可续跑（含显式 outcome 与无 outcome 兜底）
+    let max_tokens_msgs = vec![
+        user_q("u0", 0),
+        assistant_tool("a1", 1, "tu-mt"),
+        tool_msg("t2", 2, "tu-mt"),
+    ];
+    let max_tokens_trace = trace_from(&TraceSpec {
+        run: "r-mt",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::MaxTokens),
+        tool_use_ids: &[],
+        created: 20,
+    });
+    let max_tokens_outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "r-mt".into(),
+        outcome: RunOutcome::Completed,
+        finished_at_ms: 25,
+    };
+    assert!(
+        !project_session_detail(
+            plain_session(),
+            &max_tokens_msgs,
+            std::slice::from_ref(&max_tokens_trace),
+            std::slice::from_ref(&max_tokens_outcome),
+            false,
+        )
+        .resumable,
+        "MaxTokens 补写 Tool 后已 Completed 绝不可误判为可续跑"
+    );
+    assert!(
+        !is_session_resumable(
+            &max_tokens_msgs,
+            std::slice::from_ref(&max_tokens_trace),
+            &[],
+            false
+        ),
+        "缺失 turn_outcomes 但末条 Trace 为 Completed(MaxTokens) 亦不可续跑"
+    );
+
+    // 4. Failed / Cancelled / MaxStepsExceeded 均判定可续跑
+    let tool_step_msgs = vec![
+        user_q("u0", 0),
+        assistant_tool("a1", 1, "tu-1"),
+        tool_msg("t2", 2, "tu-1"),
+    ];
+    let tool_trace = trace_from(&TraceSpec {
+        run: "r-ms",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ToolUse),
+        tool_use_ids: &["tu-1"],
+        created: 30,
+    });
+    for outcome in [
+        RunOutcome::Failed {
+            error: "boom".into(),
+        },
+        RunOutcome::Cancelled,
+        RunOutcome::MaxStepsExceeded,
+    ] {
+        let rec = TurnOutcomeRecord {
+            session_id: "s-plain".into(),
+            turn_seq: 0,
+            run_id: "r-ms".into(),
+            outcome,
+            finished_at_ms: 35,
+        };
+        let d = project_session_detail(
+            plain_session(),
+            &tool_step_msgs,
+            std::slice::from_ref(&tool_trace),
+            std::slice::from_ref(&rec),
+            false,
+        );
+        assert!(d.resumable, "终态 {:?} 应可续跑", rec.outcome);
+    }
+}
+
+#[test]
+fn path2_overflow_and_failed_attempts_preserve_step_history_monotonic_indices_and_cost() {
+    let messages = vec![
+        user_q("u0", 0),
+        stored(
+            "a1",
+            1,
+            Role::Assistant,
+            vec![ContentBlock::Text {
+                text: "续跑后成功答复".into(),
+            }],
+        ),
+    ];
+
+    let mut path2_trace = trace_from(&TraceSpec {
+        run: "run-1",
+        turn: 0,
+        step: 0,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::ContextWindowExceeded),
+        tool_use_ids: &[],
+        created: 10,
+    });
+    path2_trace.context_through_seq = None;
+    path2_trace.cost_micro_usd = Some(100);
+
+    let mut failed_trace = trace_from(&TraceSpec {
+        run: "run-1",
+        turn: 0,
+        step: 1,
+        status: TraceStepStatus::Failed,
+        stop: None,
+        tool_use_ids: &[],
+        created: 20,
+    });
+    failed_trace.error = Some("断流 sk-ant-api03-FAILSTEPSECRET99".into());
+    failed_trace.attempts = vec![TraceAttemptRecord {
+        attempt_index: 0,
+        model: "claude-sonnet-4-5".into(),
+        status: TraceAttemptStatus::Failed,
+        error_code: Some("stream_disconnected".into()),
+        error_message: Some("drop sk-ant-api03-ATTEMPTLEAK88".into()),
+        duration_ms: 210,
+        first_token_ms: Some(45),
+        had_partial_output: true,
+        created_at_ms: 19,
+    }];
+
+    let mut resumed_trace = trace_from(&TraceSpec {
+        run: "run-2",
+        turn: 0,
+        step: 2,
+        status: TraceStepStatus::Completed,
+        stop: Some(StopReason::EndTurn),
+        tool_use_ids: &[],
+        created: 30,
+    });
+    resumed_trace.model = Some("claude-opus-4-1".into());
+    resumed_trace.cost_micro_usd = Some(250);
+    resumed_trace.attempts = vec![
+        TraceAttemptRecord {
+            attempt_index: 0,
+            model: "claude-opus-4-1".into(),
+            status: TraceAttemptStatus::Failed,
+            error_code: Some("503".into()),
+            error_message: Some("upstream busy".into()),
+            duration_ms: 90,
+            first_token_ms: None,
+            had_partial_output: false,
+            created_at_ms: 28,
+        },
+        TraceAttemptRecord {
+            attempt_index: 1,
+            model: "claude-opus-4-1".into(),
+            status: TraceAttemptStatus::Completed,
+            error_code: None,
+            error_message: None,
+            duration_ms: 150,
+            first_token_ms: Some(30),
+            had_partial_output: true,
+            created_at_ms: 30,
+        },
+    ];
+
+    let outcome = TurnOutcomeRecord {
+        session_id: "s-plain".into(),
+        turn_seq: 0,
+        run_id: "run-2".into(),
+        outcome: RunOutcome::Completed,
+        finished_at_ms: 35,
+    };
+
+    let detail = project_session_detail(
+        plain_session(),
+        &messages,
+        &[path2_trace, failed_trace, resumed_trace],
+        std::slice::from_ref(&outcome),
+        false,
+    );
+    assert!(!detail.resumable);
+    assert_eq!(detail.messages.len(), 2, "同回合续跑不得产生重复用户气泡");
+    assert_eq!(detail.messages[0].role, ChatMessageRoleDto::User);
+    assert_eq!(detail.messages[1].content, "续跑后成功答复");
+
+    let steps = &detail.messages[1].steps;
+    assert_eq!(
+        steps.len(),
+        3,
+        "必须完整保留 Path 2 与历史失败步及续跑成功步"
+    );
+    assert_eq!(
+        steps.iter().map(|s| s.step_index).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "step_index 必须严格单调递增无碰撞"
+    );
+    assert_eq!(steps[0].text, None, "Path 2 超窗步不得抢占后续助手正文");
+    assert_eq!(steps[1].text, None, "失败步不得抢占后续助手正文");
+    assert_eq!(steps[2].text.as_deref(), Some("续跑后成功答复"));
+
+    // attempts 投影与脱敏校验
+    assert_eq!(steps[1].attempts.len(), 1);
+    assert_eq!(steps[1].attempts[0].status, TraceAttemptStatusDto::Failed);
+    let err_msg = steps[1].attempts[0].error_message.as_deref().unwrap();
+    assert!(!err_msg.contains("ATTEMPTLEAK88"));
+    assert!(err_msg.contains("[REDACTED]"));
+    assert_eq!(steps[2].attempts.len(), 2);
+    assert_eq!(
+        steps[2].attempts[1].status,
+        TraceAttemptStatusDto::Completed
+    );
+
+    // 跨 run 费用口径一致
+    assert_eq!(
+        detail.cost_summary.map(|c| c.total_micro_usd),
+        Some(350),
+        "历史 Path 2 步与续跑成功步费用必须共同计入汇总"
+    );
 }

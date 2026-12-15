@@ -141,7 +141,7 @@ async fn resolve_approval_rejects_forged_option_id_and_unbound_workspace_scope_w
             },
             arguments: json!({}),
         },
-        cancel.token(),
+        cancel.cancel_token(),
     );
 
     // 1) 伪造不存在的 optionId：返回 INVALID_INPUT 且挂起槽位仍未被释放。
@@ -216,7 +216,7 @@ async fn resolve_approval_lock_prevents_concurrent_winners_and_polluting_workspa
 
     let wait_fut = broker.request_approval(
         make_exec_request_with_remember("s-race", "call-race", shell),
-        cancel.token(),
+        cancel.cancel_token(),
     );
 
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
@@ -302,7 +302,7 @@ async fn resolve_approval_workspace_and_save_security_policy_interleave_safely_w
 
     let _wait = broker.request_approval(
         make_exec_request_with_remember("s-int", "call-int", shell),
-        cancel.token(),
+        cancel.cancel_token(),
     );
 
     // 持有 policy_write_lock 期间排队 save_security_policy，验证后写持锁重读不会覆盖刚记住的 workspaceTrust。
@@ -396,6 +396,24 @@ async fn set_session_approval_mode_and_slot_exclusion_behavior() {
     assert_eq!(busy_err.code, IpcErrorCode::RunAlreadyActive);
     runtime.sessions.runs().release("s-mode", "run-mode-1");
 
+    // 非 Running 独占槽位（Compacting）上 skip_retry_wait 必须返回 false，has_active_slot 返回 true。
+    {
+        let _compact = runtime
+            .sessions
+            .runs()
+            .acquire_compacting("s-mode", "cmp-1")
+            .unwrap();
+        assert!(runtime.sessions.runs().has_active_slot("s-mode"));
+        assert!(!runtime.sessions.runs().skip_retry_wait("s-mode", None));
+        assert!(
+            !runtime
+                .sessions
+                .runs()
+                .skip_retry_wait("s-mode", Some("cmp-1"))
+        );
+    }
+    assert!(!runtime.sessions.runs().has_active_slot("s-mode"));
+
     // RunTerminalGuard drop 兜底仍保持 slot 释放与唯一终止事件。
     let (sink, events) = collect_channel();
     {
@@ -458,7 +476,7 @@ async fn resolve_approval_workspace_rolls_back_only_new_delta_if_broker_wake_fai
         .set_running_approval_context("s-rb", "run-rb", ctx);
     let _wait = broker.request_approval(
         make_exec_request_with_remember("s-rb", "call-rb", shell),
-        cancel.token(),
+        cancel.cancel_token(),
     );
 
     // 占住 policy_write_lock 令 resolve_approval 在查完 pending 后、加写锁前挂起；
@@ -515,7 +533,7 @@ async fn concurrent_workspace_remember_cancel_never_clobbers_other_sessions_trus
         .set_running_approval_context("s-c1", "run-c1", ctx1);
     let _w1 = broker1.request_approval(
         make_exec_request_with_remember("s-c1", "call-c1", shell),
-        cancel1.token(),
+        cancel1.cancel_token(),
     );
 
     let (cancel2, broker2) = runtime
@@ -529,7 +547,7 @@ async fn concurrent_workspace_remember_cancel_never_clobbers_other_sessions_trus
         .set_running_approval_context("s-c2", "run-c2", ctx2);
     let wait2 = broker2.request_approval(
         make_exec_request_with_remember("s-c2", "call-c2", shell),
-        cancel2.token(),
+        cancel2.cancel_token(),
     );
 
     // 占住 policy_write_lock 后先失效 s-1 槽位，再并发发起 s-1（Workspace）与 s-2（Workspace）：
@@ -601,7 +619,7 @@ async fn concurrent_workspace_remember_cancel_never_clobbers_other_sessions_trus
         .set_running_approval_context("s-c3", "run-c3", ctx3);
     let _w3 = broker3.request_approval(
         make_exec_request_with_remember("s-c3", "call-c3", shell),
-        cancel3.token(),
+        cancel3.cancel_token(),
     );
     let rt_res = Arc::clone(&runtime);
     let rt_rev = Arc::clone(&runtime);
@@ -650,7 +668,7 @@ async fn set_workspace_content_trust_reads_snapshot_inside_write_lock_barrier() 
         .set_running_approval_context("s-ct-lock", "run-ct-lock", ctx);
     let wait = broker.request_approval(
         make_exec_request_with_remember("s-ct-lock", "call-ct-lock", shell),
-        cancel.token(),
+        cancel.cancel_token(),
     );
 
     // 先占住 policy_write_lock 并派发 set_workspace_content_trust，使其在锁外完成路径规范化并阻塞在写锁前；

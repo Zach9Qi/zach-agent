@@ -1,17 +1,18 @@
 //! 对话流式事件信封、部分用量 DTO 与内核 `AgentEvent` 脱敏投影。
 
-use agent_core::{
-    AgentEvent, ModelStreamEvent, PartialUsage, StreamBlockDelta, StreamBlockKind,
-    ToolOutputChannel,
-};
+mod projection;
+
+use agent_core::{PartialUsage, ProviderRecoveryAction, RetryResolution, ToolOutputChannel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::approval::RememberOption;
-use super::common::{IpcError, non_blank_model};
+use super::common::IpcError;
 use super::compaction::{CompactionTriggerKindDto, ContextStatusDto, SessionCompactionDto};
 use super::session::{RunFinishedOutcomeDto, TokenUsageDto};
 use super::trace::{StopReasonDto, ToolOutputDto};
+
+pub use projection::project_agent_event;
 
 /// 流式进行中的部分真实 Token 用量 DTO；未上报字段保持 `None` 并在序列化时省略（ADR-0019 第 1 节）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -106,6 +107,56 @@ impl From<ToolOutputChannel> for ToolOutputChannelDto {
     }
 }
 
+/// 上游模型提供方错误的四态恢复动作 DTO（ADR-0034 第 1、3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum ProviderRecoveryActionDto {
+    TransientTransport,
+    RateLimitedOrOverloaded,
+    ContextOverflow,
+    Fatal,
+}
+
+impl From<ProviderRecoveryAction> for ProviderRecoveryActionDto {
+    fn from(action: ProviderRecoveryAction) -> Self {
+        match action {
+            ProviderRecoveryAction::TransientTransport => Self::TransientTransport,
+            ProviderRecoveryAction::RateLimitedOrOverloaded => Self::RateLimitedOrOverloaded,
+            ProviderRecoveryAction::ContextOverflow => Self::ContextOverflow,
+            ProviderRecoveryAction::Fatal => Self::Fatal,
+        }
+    }
+}
+
+/// 单步重试退避等待的结束方式 DTO（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(
+    feature = "ts-export",
+    derive(ts_rs::TS),
+    ts(export, export_to = "chat/")
+)]
+pub enum RetryResolutionDto {
+    Triggered,
+    SkippedWait,
+    Cancelled,
+}
+
+impl From<RetryResolution> for RetryResolutionDto {
+    fn from(resolution: RetryResolution) -> Self {
+        match resolution {
+            RetryResolution::Triggered => Self::Triggered,
+            RetryResolution::SkippedWait => Self::SkippedWait,
+            RetryResolution::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
 /// 经脱敏投影后的对话流事件体（不包含任何 `ReasoningOpaque` 或原始 `ModelCompleted` 正文）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -133,6 +184,43 @@ pub enum ChatStreamEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts-export", ts(optional))]
         model: Option<String>,
+    },
+    /// 单步内一次模型调用尝试失败（ADR-0034 第 3 节；`attemptIndex` 0-based，`errorMessage` 已脱敏）。
+    StepAttemptFailed {
+        step_index: u32,
+        attempt_index: u32,
+        model: String,
+        recovery: ProviderRecoveryActionDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
+        error_code: Option<String>,
+        error_message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+        retry_after_ms: Option<u64>,
+        had_partial_output: bool,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional, type = "number"))]
+        first_token_ms: Option<u64>,
+    },
+    /// 单步已排期下一次重试退避等待（`resetDraft: true` 表示前端清空当前未定稿残字；ADR-0034 第 3 节）。
+    StepRetryScheduled {
+        step_index: u32,
+        attempt_index: u32,
+        max_attempts: u32,
+        #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+        delay_ms: u64,
+        reason: String,
+        recovery: ProviderRecoveryActionDto,
+        reset_draft: bool,
+    },
+    /// 单步重试退避等待结束（自然到期触发、跳过等待或运行取消；ADR-0034 第 3 节）。
+    StepRetryResolved {
+        step_index: u32,
+        attempt_index: u32,
+        resolution: RetryResolutionDto,
     },
     TextDelta {
         step_index: u32,
@@ -296,219 +384,4 @@ pub struct ChatStreamEnvelope {
     pub seq: u64,
     #[serde(flatten)]
     pub event: ChatStreamEvent,
-}
-
-fn project_model_stream_event(
-    step_index: u32,
-    event: &ModelStreamEvent,
-) -> Option<ChatStreamEvent> {
-    match event {
-        ModelStreamEvent::MessageStart { model, usage, .. } => {
-            let model = non_blank_model(model.as_deref());
-            let usage = usage.as_ref().and_then(project_message_start_usage);
-            if model.is_none() && usage.is_none() {
-                None
-            } else {
-                Some(ChatStreamEvent::ModelProgress {
-                    step_index,
-                    model,
-                    first_token_ms: None,
-                    usage,
-                })
-            }
-        }
-        ModelStreamEvent::MessageDelta {
-            usage: Some(usage), ..
-        } => project_partial_usage(usage).map(|partial| ChatStreamEvent::ModelProgress {
-            step_index,
-            model: None,
-            first_token_ms: None,
-            usage: Some(partial),
-        }),
-        ModelStreamEvent::BlockDelta {
-            index,
-            delta: StreamBlockDelta::Text(text),
-        } => Some(ChatStreamEvent::TextDelta {
-            step_index,
-            block_index: *index,
-            delta: text.clone(),
-        }),
-        ModelStreamEvent::BlockDelta {
-            index,
-            delta: StreamBlockDelta::Thinking(text),
-        } => Some(ChatStreamEvent::ThinkingDelta {
-            step_index,
-            block_index: *index,
-            delta: text.clone(),
-        }),
-        ModelStreamEvent::BlockStart {
-            index,
-            kind: StreamBlockKind::RedactedThinking { .. },
-        } => Some(ChatStreamEvent::RedactedThinking {
-            step_index,
-            block_index: *index,
-        }),
-        _ => None,
-    }
-}
-
-/// 将内核 `AgentEvent` 投影为可安全下发前端的 `ChatStreamEvent`。
-///
-/// 显式过滤与脱敏：
-/// - `AgentEvent::RunFinished`：由后台任务在释放 `RunRegistry` 锁后统一构造并发送唯一终态；
-/// - `ThinkingOpaque`：包含协议签名/密文，严禁出 Rust；
-/// - `AgentEvent::ModelCompleted`：仅投影标量观测字段为 `ChatStreamEvent::ModelFinished`，
-///   严禁透传 `response.content` 及任何 `ReasoningOpaque`/`signature`/`payload`/`item_id`/`data`；
-/// - `RedactedThinking` 块开启只投影为 `redacted_thinking { stepIndex, blockIndex }` 位置提示，
-///   丢弃 `opaque`（`protocol`/`payload`/`item_id`）全部字段；
-/// - 工具入参与输出在投影时经 `security-redact` 脱敏，与 Trace 落盘规则一致。
-#[must_use]
-pub fn project_agent_event(event: &AgentEvent) -> Option<ChatStreamEvent> {
-    match event {
-        AgentEvent::RunStarted { .. } => Some(ChatStreamEvent::RunStarted),
-        AgentEvent::UserMessagePersisted {
-            message_id,
-            turn_seq,
-            created_at_ms,
-            ..
-        } => Some(ChatStreamEvent::UserMessageCommitted {
-            message_id: message_id.clone(),
-            turn_seq: *turn_seq,
-            created_at_ms: *created_at_ms,
-        }),
-        AgentEvent::StepStarted {
-            step_index, model, ..
-        } => Some(ChatStreamEvent::StepStarted {
-            step_index: *step_index,
-            model: non_blank_model(model.as_deref()),
-        }),
-        // 重试生命周期流 DTO 扩展留待 T-167 接入 `ChatStreamEvent`，本批次暂不向前端透传。
-        AgentEvent::StepAttemptFailed { .. }
-        | AgentEvent::StepRetryScheduled { .. }
-        | AgentEvent::StepRetryResolved { .. } => None,
-        AgentEvent::ModelCompleted {
-            step_index,
-            response,
-            model,
-            first_token_ms,
-            model_duration_ms,
-            cost_micro_usd,
-            ..
-        } => Some(ChatStreamEvent::ModelFinished {
-            step_index: *step_index,
-            model: non_blank_model(model.as_deref())
-                .or_else(|| non_blank_model(response.model.as_deref())),
-            first_token_ms: *first_token_ms,
-            model_duration_ms: *model_duration_ms,
-            usage: TokenUsageDto::from(response.usage),
-            stop_reason: Some(StopReasonDto::from(&response.stop_reason)),
-            cost_micro_usd: *cost_micro_usd,
-        }),
-        AgentEvent::ModelStream {
-            step_index, event, ..
-        } => project_model_stream_event(*step_index, event),
-        AgentEvent::ToolCallStarted {
-            step_index,
-            tool_use_id,
-            tool_name,
-            arguments,
-            ..
-        } => Some(ChatStreamEvent::ToolCallStarted {
-            step_index: *step_index,
-            tool_use_id: tool_use_id.clone(),
-            tool_name: tool_name.clone(),
-            arguments: security_redact::redact_json_value(arguments),
-        }),
-        AgentEvent::ToolCallFinished {
-            step_index,
-            tool_use_id,
-            tool_name,
-            output,
-            duration_ms,
-            ..
-        } => Some(ChatStreamEvent::ToolCallFinished {
-            step_index: *step_index,
-            tool_use_id: tool_use_id.clone(),
-            tool_name: tool_name.clone(),
-            output: ToolOutputDto::redacted(output),
-            duration_ms: *duration_ms,
-        }),
-        AgentEvent::StepFinished {
-            step_index,
-            duration_ms,
-            first_token_ms,
-            model_duration_ms,
-            usage,
-            stop_reason,
-            model,
-            cost_micro_usd,
-            ..
-        } => Some(ChatStreamEvent::StepFinished {
-            step_index: *step_index,
-            duration_ms: *duration_ms,
-            first_token_ms: *first_token_ms,
-            model_duration_ms: *model_duration_ms,
-            usage: TokenUsageDto::from(*usage),
-            stop_reason: stop_reason.as_ref().map(StopReasonDto::from),
-            model: non_blank_model(model.as_deref()),
-            cost_micro_usd: *cost_micro_usd,
-        }),
-        AgentEvent::ApprovalRequested { request } => Some(ChatStreamEvent::ApprovalRequested {
-            step_index: request.step_index,
-            tool_use_id: request.prompt.tool_use_id.clone(),
-            tool_name: request.prompt.tool_name.clone(),
-            arguments: security_redact::redact_json_value(&request.arguments),
-            reason: security_redact::redact_text(&request.prompt.reason),
-            remember_options: request
-                .prompt
-                .remember_options
-                .iter()
-                .map(|opt| RememberOption {
-                    option_id: opt.option_id.clone(),
-                    label: security_redact::redact_text(&opt.label),
-                    payload: opt.payload.clone(),
-                })
-                .collect(),
-        }),
-        AgentEvent::ApprovalResolved {
-            step_index,
-            tool_use_id,
-            approved,
-            reason,
-            ..
-        } => Some(ChatStreamEvent::ApprovalResolved {
-            step_index: *step_index,
-            tool_use_id: tool_use_id.clone(),
-            approved: *approved,
-            reason: reason.as_deref().map(security_redact::redact_text),
-        }),
-        AgentEvent::RunFinished { .. } => None,
-        // 增量须先经有状态 `ToolOutputLineRedactor` 行缓冲脱敏才能下发（runtime 拦截处理），
-        // 无状态的 `project_agent_event` 不得直接透传原始增量。
-        AgentEvent::ToolOutputDelta { .. } => None,
-        AgentEvent::ContextStatusUpdated {
-            step_index,
-            telemetry,
-            ..
-        } => Some(ChatStreamEvent::ContextStatusUpdated {
-            step_index: *step_index,
-            status: ContextStatusDto::from(*telemetry),
-        }),
-        AgentEvent::ContextCompactionStarted { trigger_kind, .. } => {
-            Some(ChatStreamEvent::ContextCompactionStarted {
-                trigger_kind: CompactionTriggerKindDto::from(*trigger_kind),
-            })
-        }
-        AgentEvent::ContextCompacted { record, .. } => Some(ChatStreamEvent::ContextCompacted {
-            compaction: SessionCompactionDto::from_record(record),
-        }),
-        AgentEvent::ContextCompactionFailed {
-            trigger_kind,
-            error,
-            ..
-        } => Some(ChatStreamEvent::ContextCompactionFailed {
-            trigger_kind: CompactionTriggerKindDto::from(*trigger_kind),
-            error: security_redact::redact_text(error),
-        }),
-    }
 }

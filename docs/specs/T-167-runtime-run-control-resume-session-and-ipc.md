@@ -1,5 +1,5 @@
 ---
-status: todo
+status: done
 updated: 2026-12-15
 task: T-167
 ---
@@ -42,11 +42,11 @@ task: T-167
 
 ## 验收标准（含单一归属层验证）
 
-- [ ] `agent-runtime` 与 `runtime-dto` 单测验证：`RunControl` 能在重试退避期间唤醒并执行 `skip_retry_wait` 与 `cancel`；`ChatRuntime::resume_session` 覆盖失败、取消、`max_steps` 与崩溃重启未竟（含「Turn 0 Completed + Turn 1 落盘 User 后无 `turn_outcomes` 崩溃」边界及「`MaxTokens` 已 `Completed` 不可续跑」反例），且不写入多余 `Role::User` 消息；绑定工作区会话续跑修改文件可正常写入 `file_snapshots`；切换模型后调用 `resume_session` 使用新模型接力；首步重跑与 Path 2 超窗后续跑的 `session_projection` 保留历史失败步与 `attempts`/费用口径且 `step_index` 单调递增无碰撞，`resumable` 判定与 `ErrorCategoryDto`（含无 `status_code` SSE 鉴权/计费错误码）映射准确。
+- [x] `agent-runtime` 与 `runtime-dto` 单测验证：`RunControl` 能在重试退避期间唤醒并执行 `skip_retry_wait` 与 `cancel`；`ChatRuntime::resume_session` 覆盖失败、取消、`max_steps` 与崩溃重启未竟（含「Turn 0 Completed + Turn 1 落盘 User 后无 `turn_outcomes` 崩溃」边界及「`MaxTokens` 已 `Completed` 不可续跑」反例），且不写入多余 `Role::User` 消息；绑定工作区会话续跑修改文件可正常写入 `file_snapshots`；切换模型后调用 `resume_session` 使用新模型接力；首步重跑与 Path 2 超窗后续跑的 `session_projection` 保留历史失败步与 `attempts`/费用口径且 `step_index` 单调递增无碰撞，`resumable` 判定与 `ErrorCategoryDto`（含无 `status_code` SSE 鉴权/计费错误码）映射准确。
   - check: `cargo test -p runtime-dto -p agent-runtime`
-- [ ] TS 契约与前端卫生校验验证：`bun run ipc:check` 与 `bun run test`（含 `frontend-hygiene` 零死导出与穷举编译校验）全绿。
+- [x] TS 契约与前端卫生校验验证：`bun run ipc:check` 与 `bun run test`（含 `frontend-hygiene` 零死导出与穷举编译校验）全绿。
   - check: `bun run ipc:check; if ($LASTEXITCODE -eq 0) { bun run test }`
-- [ ] 全仓门禁全绿。
+- [x] 全仓门禁全绿。
   - check: `python harness/bin/hx.py gate`
 
 ## 待澄清

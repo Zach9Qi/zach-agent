@@ -51,6 +51,7 @@ export function handleGetSessionDetail(
     session: { ...found, isActive: active },
     messages,
     isActive: active,
+    resumable: false,
     compactions: [...(ctx.compactionsBySession.get(found.id) ?? [])],
     ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
   };
@@ -97,6 +98,7 @@ export function handleCompactSession(
       session: { ...found, isActive: false },
       messages: [...(ctx.messagesBySession.get(found.id) ?? [])],
       isActive: false,
+      resumable: false,
       compactions: [...(ctx.compactionsBySession.get(found.id) ?? [])],
       ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
     },
@@ -407,6 +409,7 @@ export function handleRewindSession(
         ? remaining.map((m) => ({ ...m, ...(m.role === "assistant" && !m.status ? { status: "completed" as const } : {}) }))
         : [...remaining],
       isActive: false,
+      resumable: false,
       compactions: [],
     },
     restoredPrompt: target.content,

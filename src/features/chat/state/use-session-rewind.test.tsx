@@ -51,7 +51,7 @@ function makeRewindResult(sessionId = "s1"): RewindSessionResultDto {
     isActive: false,
   };
   return {
-    detail: { session, messages: [], isActive: false, compactions: [] },
+    detail: { session, messages: [], isActive: false, resumable: false, compactions: [] },
     restoredPrompt: "回到这里",
     restoredFileCount: 1,
     deletedFileCount: 0,

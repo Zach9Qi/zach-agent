@@ -89,6 +89,12 @@ pub struct TurnRequest {
     /// 已由上层原子落盘的用户消息序号；存在时复用该记录作本轮锚点并跳过追加。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_persisted_user_seq: Option<u64>,
+    /// 是否为检查点续跑模式（`true` 时沿用已有用户消息锚点，仅在前端流桥接层跳过重复的用户提交事件）。
+    #[serde(default)]
+    pub resume_turn: bool,
+    /// 本轮首个执行步的起始 `step_index`（默认 `0`；续跑时从该 `turn_seq` 已落盘最大 `step_index + 1` 起算）。
+    #[serde(default)]
+    pub initial_step_index: u32,
     /// 本轮初始已激活的技能 ID 列表（按 LRU 从旧到新排列，已按当前授权策略收敛）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_active_skill_ids: Vec<String>,
@@ -125,6 +131,8 @@ impl TurnRequest {
             auto_compact_threshold_percent: None,
             initial_last_usage: None,
             pre_persisted_user_seq: None,
+            resume_turn: false,
+            initial_step_index: 0,
             initial_active_skill_ids: Vec::new(),
             authorized_skill_contents: BTreeMap::new(),
             cache_policy: PromptCachePolicy::default(),
@@ -288,7 +296,7 @@ impl AgentRuntime {
         };
 
         let limit = request.max_steps.map_or(u32::MAX, NonZeroU32::get);
-        let mut step_index: u32 = 0;
+        let mut step_index: u32 = request.initial_step_index;
         while state.steps_completed < limit {
             if control.is_cancelled() {
                 // 步间取消：本步尚未开始，直接通过显式 TurnOutcomeRecord 落盘终态，不写入伪步骤 Trace（ADR-0024 第 2 节）。

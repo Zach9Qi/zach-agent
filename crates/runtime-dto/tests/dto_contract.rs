@@ -6,22 +6,25 @@ use agent_core::{
     ContextUsageSource, CoreError, ImageSource, ModelResponse, ModelStreamEvent, PartialUsage,
     ProtocolKind, ProviderRecoveryAction, ReasoningOpaque, RememberOption, RememberPayload,
     RetryResolution, SecretString, ShellKind, StopReason, StreamBlockDelta, StreamBlockKind,
-    TokenUsage, ToolImageRef, ToolOutput, ToolOutputChannel, ToolResultContent,
+    TokenUsage, ToolImageRef, ToolOutput, ToolOutputChannel, ToolResultContent, TraceAttemptRecord,
+    TraceAttemptStatus,
 };
 use runtime_dto::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto,
-    ContextTokenBreakdownDto, CopyImageInput, DefaultModelModeDto, ImageAttachmentInput, IpcError,
-    IpcErrorCode, ModelOverrideDto, ModelRefDto, PartialUsageDto, PickImageFilesInput,
-    PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProviderPresetIdDto, ReadImageFilesInput,
-    ReasoningEffortDto, ResolvedModelMetaDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput,
-    RunFinishedOutcomeDto, RuntimeStatusDto, SaveImageAck, SaveImageInput,
-    SaveProviderProfileInput, SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto,
-    SessionCompactionDto, SetDefaultModelPolicyInput, SetDefaultReasoningEffortInput,
-    SetWorkspaceContentTrustInput, StartRunAck, StopReasonDto, SyncProviderModelsInput,
-    TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput, TestProviderModelInput,
-    TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceStepDto, TraceStepStatusDto,
-    WorkspaceContentTrustDto, WorkspaceTrustEntryDto, non_blank_model, project_agent_event,
-    project_message_start_usage, project_partial_usage, to_ipc_error,
+    ContextTokenBreakdownDto, CopyImageInput, DefaultModelModeDto, ErrorCategoryDto,
+    ImageAttachmentInput, IpcError, IpcErrorCode, ModelOverrideDto, ModelRefDto, PartialUsageDto,
+    PickImageFilesInput, PickedImageFileDto, PickedImageFilesDto, PlatformDto, ProviderPresetIdDto,
+    ProviderRecoveryActionDto, ReadImageFilesInput, ReasoningEffortDto, ResolvedModelMetaDto,
+    RetryResolutionDto, RevokeTrustTargetDto, RevokeWorkspaceTrustInput, RunFinishedOutcomeDto,
+    RuntimeStatusDto, SaveImageAck, SaveImageInput, SaveProviderProfileInput,
+    SaveSecurityPolicyInput, SendMessageInput, SessionAttachmentDto, SessionCompactionDto,
+    SessionDetailDto, SessionSummaryDto, SetDefaultModelPolicyInput,
+    SetDefaultReasoningEffortInput, SetWorkspaceContentTrustInput, StartRunAck, StopReasonDto,
+    SyncProviderModelsInput, TerminalShellKindDto, TerminalShellPreferenceDto, TerminalWriteInput,
+    TestProviderModelInput, TokenUsageDto, ToolOutputDto, ToolResultContentDto, TraceAttemptDto,
+    TraceAttemptStatusDto, TraceStepDto, TraceStepStatusDto, WorkspaceContentTrustDto,
+    WorkspaceTrustEntryDto, non_blank_model, project_agent_event, project_message_start_usage,
+    project_partial_usage, to_ipc_error,
 };
 use serde_json::json;
 
@@ -41,6 +44,8 @@ fn ipc_error_redacts_secrets_and_maps_core_errors() {
     });
     assert_eq!(provider_err.code, IpcErrorCode::ProviderError);
     assert!(provider_err.retryable);
+    assert_eq!(provider_err.category, Some(ErrorCategoryDto::RateLimited));
+    assert_eq!(provider_err.retry_after_ms, Some(2_000));
     assert!(!provider_err.message.contains("SECRETVALUE"));
 
     let fatal_provider_err = to_ipc_error(&CoreError::Provider {
@@ -52,45 +57,87 @@ fn ipc_error_redacts_secrets_and_maps_core_errors() {
     });
     assert_eq!(fatal_provider_err.code, IpcErrorCode::ProviderError);
     assert!(!fatal_provider_err.retryable);
+    assert_eq!(fatal_provider_err.category, Some(ErrorCategoryDto::Billing));
+    assert_eq!(fatal_provider_err.retry_after_ms, None);
 
-    // T-166 新增重试事件在 T-167 扩展 DTO 前由投影函数显式跳过，不破坏现有前端 DTO 形状。
+    // T-167：重试生命周期流事件正式投影为 ChatStreamEvent，脱敏且零 null。
+    let attempt_failed = project_agent_event(&AgentEvent::StepAttemptFailed {
+        session_id: "s-1".into(),
+        step_index: 0,
+        attempt_index: 0,
+        model: "gpt-5".into(),
+        recovery: ProviderRecoveryAction::TransientTransport,
+        error_code: Some("stream_idle_timeout".into()),
+        error_message: "idle with sk-ant-api03-RETRYSECRET123456".into(),
+        retry_after_ms: None,
+        had_partial_output: true,
+        duration_ms: 120,
+        first_token_ms: Some(40),
+    })
+    .expect("StepAttemptFailed 必须投影");
+    assert!(matches!(
+        attempt_failed,
+        ChatStreamEvent::StepAttemptFailed {
+            recovery: ProviderRecoveryActionDto::TransientTransport,
+            ..
+        }
+    ));
+    let attempt_json = serde_json::to_value(&attempt_failed).unwrap();
+    assert_eq!(attempt_json["type"], "step_attempt_failed");
+    assert_eq!(attempt_json["stepIndex"], 0);
+    assert_eq!(attempt_json["attemptIndex"], 0);
+    assert_eq!(attempt_json["recovery"], "transient_transport");
+    assert_eq!(attempt_json["errorCode"], "stream_idle_timeout");
+    assert_eq!(attempt_json["hadPartialOutput"], true);
+    assert_eq!(attempt_json["durationMs"], 120);
+    assert_eq!(attempt_json["firstTokenMs"], 40);
+    assert!(attempt_json.get("retryAfterMs").is_none());
+    assert!(!attempt_json.to_string().contains("RETRYSECRET123456"));
+    assert!(!contains_json_null(&attempt_json));
+
+    let retry_scheduled = project_agent_event(&AgentEvent::StepRetryScheduled {
+        session_id: "s-1".into(),
+        step_index: 0,
+        attempt_index: 1,
+        max_attempts: 5,
+        delay_ms: 1_000,
+        reason: "rate_limit Bearer tok_sched_secret_99".into(),
+        recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+        reset_draft: true,
+    })
+    .expect("StepRetryScheduled 必须投影");
+    let sched_json = serde_json::to_value(&retry_scheduled).unwrap();
+    assert_eq!(sched_json["type"], "step_retry_scheduled");
+    assert_eq!(sched_json["attemptIndex"], 1);
+    assert_eq!(sched_json["maxAttempts"], 5);
+    assert_eq!(sched_json["delayMs"], 1_000);
+    assert_eq!(sched_json["recovery"], "rate_limited_or_overloaded");
+    assert_eq!(sched_json["resetDraft"], true);
+    assert!(!sched_json.to_string().contains("tok_sched_secret_99"));
+    assert!(!contains_json_null(&sched_json));
+
+    let retry_resolved = project_agent_event(&AgentEvent::StepRetryResolved {
+        session_id: "s-1".into(),
+        step_index: 0,
+        attempt_index: 1,
+        resolution: RetryResolution::SkippedWait,
+    })
+    .expect("StepRetryResolved 必须投影");
+    assert!(matches!(
+        retry_resolved,
+        ChatStreamEvent::StepRetryResolved {
+            resolution: RetryResolutionDto::SkippedWait,
+            ..
+        }
+    ));
     assert_eq!(
-        project_agent_event(&AgentEvent::StepAttemptFailed {
-            session_id: "s-1".into(),
-            step_index: 0,
-            attempt_index: 0,
-            model: "gpt-5".into(),
-            recovery: ProviderRecoveryAction::TransientTransport,
-            error_code: Some("stream_idle_timeout".into()),
-            error_message: "idle".into(),
-            retry_after_ms: None,
-            had_partial_output: true,
-            duration_ms: 120,
-            first_token_ms: Some(40),
-        }),
-        None
-    );
-    assert_eq!(
-        project_agent_event(&AgentEvent::StepRetryScheduled {
-            session_id: "s-1".into(),
-            step_index: 0,
-            attempt_index: 1,
-            max_attempts: 5,
-            delay_ms: 1_000,
-            reason: "rate_limit".into(),
-            recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
-            reset_draft: true,
-        }),
-        None
-    );
-    assert_eq!(
-        project_agent_event(&AgentEvent::StepRetryResolved {
-            session_id: "s-1".into(),
-            step_index: 0,
-            attempt_index: 1,
-            resolution: RetryResolution::SkippedWait,
-        }),
-        None
+        serde_json::to_value(&retry_resolved).unwrap(),
+        json!({
+            "type": "step_retry_resolved",
+            "stepIndex": 0,
+            "attemptIndex": 1,
+            "resolution": "skipped_wait"
+        })
     );
 
     let write_input = TerminalWriteInput {
@@ -901,12 +948,14 @@ fn stream_events_omit_nulls_and_fold_model_finished_cost() {
         has_redacted_thinking: None,
         text: None,
         tool_calls: Vec::new(),
+        attempts: Vec::new(),
         error: None,
         status: TraceStepStatusDto::Completed,
     };
     let empty_step_val = serde_json::to_value(&empty_step).unwrap();
     assert!(!contains_json_null(&empty_step_val));
     assert!(!contains_empty_usage_object(&empty_step_val));
+    assert!(empty_step_val.get("attempts").is_none());
 
     let env_none = ChatStreamEnvelope {
         session_id: "s1".into(),
@@ -1780,4 +1829,187 @@ fn prompt_management_dtos_export_clean_ts_without_bigint_or_null_outputs() {
     assert!(ImportSkillDirectoryInput::decl(&cfg).contains("overwrite?: boolean"));
     assert!(PromptAssetSaveInput::decl(&cfg).contains("\"template\""));
     assert!(PromptAssetDeleteInput::decl(&cfg).contains("\"skill\""));
+}
+
+#[test]
+fn error_category_mapping_covers_http_and_sse_auth_billing_and_trace_attempt_contracts() {
+    // 1. Auth：HTTP 401/403、无 status_code 的 SSE 鉴权错误码、CoreError::Credential 与 missing_api_key
+    for (status, code) in [
+        (Some(401), None),
+        (Some(403), Some("forbidden")),
+        (None, Some("authentication_error")),
+        (None, Some("invalid_api_key")),
+        (None, Some("permission_denied")),
+    ] {
+        let mapped = to_ipc_error(&CoreError::Provider {
+            code: code.map(str::to_owned),
+            message: "unauthorized".into(),
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: None,
+            status_code: status,
+        });
+        assert_eq!(
+            mapped.category,
+            Some(ErrorCategoryDto::Auth),
+            "status={status:?} code={code:?}"
+        );
+        assert!(!mapped.retryable);
+        assert_eq!(mapped.retry_after_ms, None);
+    }
+
+    let cred = to_ipc_error(&CoreError::Credential {
+        message: "keychain locked".into(),
+    });
+    assert_eq!(cred.code, IpcErrorCode::CredentialError);
+    assert_eq!(cred.category, Some(ErrorCategoryDto::Auth));
+    assert!(!cred.retryable);
+
+    let missing_key = IpcError::missing_api_key("缺少 API Key");
+    assert_eq!(missing_key.code, IpcErrorCode::MissingApiKey);
+    assert_eq!(missing_key.category, Some(ErrorCategoryDto::Auth));
+    assert!(!missing_key.retryable);
+
+    // 2. Billing：覆盖三类计费/配额耗尽码（无论带 429 或无 status_code SSE）
+    for (status, code) in [
+        (Some(429), "insufficient_quota"),
+        (None, "quota_exceeded"),
+        (None, "billing_hard_limit_reached"),
+    ] {
+        let mapped = to_ipc_error(&CoreError::Provider {
+            code: Some(code.into()),
+            message: "billing limit".into(),
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: Some(5_000),
+            status_code: status,
+        });
+        assert_eq!(mapped.category, Some(ErrorCategoryDto::Billing));
+        assert!(!mapped.retryable);
+        assert_eq!(mapped.retry_after_ms, None);
+    }
+
+    // 3. Transient / RateLimited / ContextOverflow / Fatal 映射与 retry_after_ms 透传
+    let transient = to_ipc_error(&CoreError::Provider {
+        code: Some("stream_idle_timeout".into()),
+        message: "idle".into(),
+        recovery: ProviderRecoveryAction::TransientTransport,
+        retry_after_ms: Some(1_500),
+        status_code: Some(503),
+    });
+    assert_eq!(transient.category, Some(ErrorCategoryDto::Transient));
+    assert!(transient.retryable);
+    assert_eq!(transient.retry_after_ms, Some(1_500));
+
+    let rate_limited = to_ipc_error(&CoreError::Provider {
+        code: Some("rate_limit_exceeded".into()),
+        message: "too fast".into(),
+        recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+        retry_after_ms: Some(90_000),
+        status_code: Some(429),
+    });
+    assert_eq!(rate_limited.category, Some(ErrorCategoryDto::RateLimited));
+    assert!(rate_limited.retryable);
+    assert_eq!(rate_limited.retry_after_ms, Some(90_000));
+    let rl_json = serde_json::to_value(&rate_limited).unwrap();
+    assert_eq!(rl_json["category"], "rate_limited");
+    assert_eq!(rl_json["retryAfterMs"], 90_000);
+    assert!(!contains_json_null(&rl_json));
+
+    let overflow = to_ipc_error(&CoreError::Provider {
+        code: Some("context_length_exceeded".into()),
+        message: "too long".into(),
+        recovery: ProviderRecoveryAction::ContextOverflow,
+        retry_after_ms: None,
+        status_code: Some(400),
+    });
+    assert_eq!(overflow.category, Some(ErrorCategoryDto::ContextOverflow));
+    assert!(!overflow.retryable);
+
+    let fatal = to_ipc_error(&CoreError::Provider {
+        code: Some("invalid_request_error".into()),
+        message: "bad param".into(),
+        recovery: ProviderRecoveryAction::Fatal,
+        retry_after_ms: None,
+        status_code: Some(400),
+    });
+    assert_eq!(fatal.category, Some(ErrorCategoryDto::Fatal));
+    assert!(!fatal.retryable);
+
+    let invalid_val = serde_json::to_value(IpcError::invalid_input("bad")).unwrap();
+    assert!(invalid_val.get("category").is_none());
+    assert!(invalid_val.get("retryAfterMs").is_none());
+    assert!(!contains_json_null(&invalid_val));
+
+    // 4. TraceAttemptDto 脱敏与零 null；SessionDetailDto.resumable 序列化
+    let attempt = TraceAttemptDto::redacted(&TraceAttemptRecord {
+        attempt_index: 0,
+        model: "claude-sonnet-4-5".into(),
+        status: TraceAttemptStatus::Failed,
+        error_code: Some("stream_disconnected".into()),
+        error_message: Some("drop with sk-ant-api03-ATTEMPTSECRET123".into()),
+        duration_ms: 420,
+        first_token_ms: Some(85),
+        had_partial_output: true,
+        created_at_ms: 1_733_100_000_000,
+    });
+    assert_eq!(attempt.status, TraceAttemptStatusDto::Failed);
+    let attempt_val = serde_json::to_value(&attempt).unwrap();
+    assert_eq!(attempt_val["attemptIndex"], 0);
+    assert_eq!(attempt_val["status"], "failed");
+    assert_eq!(attempt_val["hadPartialOutput"], true);
+    assert_eq!(attempt_val["firstTokenMs"], 85);
+    assert!(!attempt_val.to_string().contains("ATTEMPTSECRET123"));
+    assert!(!contains_json_null(&attempt_val));
+
+    let detail = SessionDetailDto {
+        session: SessionSummaryDto {
+            id: "s1".into(),
+            title: "T".into(),
+            model: None,
+            workspace_root: None,
+            approval_mode: Default::default(),
+            preset_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+            is_active: false,
+            cost_micro_usd: None,
+        },
+        messages: Vec::new(),
+        is_active: false,
+        resumable: true,
+        compactions: Vec::new(),
+        context_status: None,
+        cost_summary: None,
+    };
+    let detail_val = serde_json::to_value(&detail).unwrap();
+    assert_eq!(detail_val["resumable"], true);
+    assert!(!contains_json_null(&detail_val));
+}
+
+#[cfg(feature = "ts-export")]
+#[test]
+fn resilience_dtos_export_clean_ts_without_bigint_or_null() {
+    use ts_rs::TS;
+
+    let cfg = ts_rs::Config::default();
+    for decl in [
+        ErrorCategoryDto::decl(&cfg),
+        IpcError::decl(&cfg),
+        ProviderRecoveryActionDto::decl(&cfg),
+        RetryResolutionDto::decl(&cfg),
+        TraceAttemptStatusDto::decl(&cfg),
+        TraceAttemptDto::decl(&cfg),
+        TraceStepDto::decl(&cfg),
+        SessionDetailDto::decl(&cfg),
+        ChatStreamEvent::decl(&cfg),
+    ] {
+        assert!(!decl.contains("bigint"), "导出含禁止的 bigint：{decl}");
+        assert!(!decl.contains("null"), "输出 DTO 不得含 null：{decl}");
+    }
+    let ipc_err_ts = IpcError::decl(&cfg);
+    assert!(ipc_err_ts.contains("category?: ErrorCategoryDto"));
+    assert!(ipc_err_ts.contains("retryAfterMs?: number"));
+    let detail_ts = SessionDetailDto::decl(&cfg);
+    assert!(detail_ts.contains("resumable: boolean"));
+    let step_ts = TraceStepDto::decl(&cfg);
+    assert!(step_ts.contains("attempts?: Array<TraceAttemptDto>"));
 }

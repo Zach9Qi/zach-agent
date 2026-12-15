@@ -3,13 +3,13 @@
 use std::sync::Arc;
 
 use agent_core::{
-    AgentEvent, AgentRuntime, CancelSource, CoreError, RunOutcome, RunResult, TokenUsage,
+    AgentEvent, AgentRuntime, CoreError, RunControl, RunOutcome, RunResult, TokenUsage,
     TurnRequest, now_unix_ms,
 };
 
 use crate::dto::{
-    ChatStreamEvent, IpcError, IpcErrorCode, RunFinishedOutcomeDto, TokenUsageDto,
-    ToolOutputChannelDto, redact_sensitive_text, to_ipc_error,
+    ChatStreamEvent, IpcError, RunFinishedOutcomeDto, TokenUsageDto, ToolOutputChannelDto,
+    redact_sensitive_text, to_ipc_error,
 };
 
 use super::super::progress::LiveModelProgressTracker;
@@ -20,23 +20,29 @@ use super::super::{finish_tool_output_redactor, new_tool_output_line_redactor};
 pub(in crate::runtime) fn spawn_background_turn(
     agent_runtime: AgentRuntime,
     turn_request: TurnRequest,
-    cancel_source: CancelSource,
+    run_control: Arc<RunControl>,
     progress_tracker: LiveModelProgressTracker,
     snapshot_hook: Option<Arc<TurnFileSnapshotHook>>,
     emitter: Arc<StreamEmitter>,
     guard: RunTerminalGuard,
 ) -> tokio::task::JoinHandle<()> {
-    let cancel_token = cancel_source.token();
+    let control_token = run_control.token();
+    let is_resume_turn = turn_request.resume_turn;
     tokio::task::spawn(async move {
-        let _keep_cancel_alive = cancel_source;
+        let _keep_control_alive = run_control;
         let emitter_for_sink = Arc::clone(&emitter);
         let mut captured_usage: Option<TokenUsage> = None;
         let mut captured_finished_at_ms: Option<i64> = None;
         let mut line_redactor = new_tool_output_line_redactor();
 
         let turn_result = agent_runtime
-            .run_turn_with_sink(turn_request, cancel_token, |event| {
+            .run_turn_with_control(turn_request, control_token, |event| {
                 match event {
+                    AgentEvent::UserMessagePersisted { .. } if is_resume_turn => {
+                        // 检查点续跑复用既有用户消息，不向前端重复推送 `user_message_committed`；
+                        // 内核仍向 `self.hooks` 派发 `UserMessagePersisted` 以锁定工作区文件快照锚点。
+                        return;
+                    }
                     AgentEvent::RunFinished {
                         usage,
                         finished_at_ms,
@@ -137,11 +143,7 @@ fn finish_turn_guard(
                         RunFinishedOutcomeDto::Failed,
                         usage,
                         finished_at_ms,
-                        Some(IpcError {
-                            code: IpcErrorCode::InternalError,
-                            message: redact_sensitive_text(&error),
-                            retryable: false,
-                        }),
+                        Some(IpcError::internal_error(error)),
                     );
                 }
             }
