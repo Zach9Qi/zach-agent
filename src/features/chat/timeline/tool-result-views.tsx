@@ -39,7 +39,15 @@ function ToolImageDetail({
             type="button"
             aria-label={`查看${label}`}
             title={label}
-            onClick={() => openLightbox({ url, title: label, alt: label })}
+            onClick={() =>
+              openLightbox({
+                url,
+                title: label,
+                alt: label,
+                source: { kind: "blob_ref", sha256: image.sha256 },
+                ...(path ? { suggestedName: path } : {}),
+              })
+            }
             className="block max-w-full overflow-hidden rounded-xs focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
           >
             <img

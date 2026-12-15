@@ -1,6 +1,6 @@
 ---
-status: todo
-updated: 2026-12-14
+status: done
+updated: 2026-12-15
 task: T-146
 ---
 

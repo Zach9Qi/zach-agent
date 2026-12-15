@@ -1,11 +1,15 @@
+import Check from "~icons/lucide/check";
+import Copy from "~icons/lucide/copy";
+import Download from "~icons/lucide/download";
 import ImageOff from "~icons/lucide/image-off";
 import X from "~icons/lucide/x";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { Button } from "@/lib/ui/button";
 import { Dialog } from "@/lib/ui/dialog";
-import { attachmentUrl } from "@/services/chat";
+import { attachmentUrl, copyImage, normalizeIpcError, saveImage } from "@/services/chat";
+import { isTauriDesktop } from "@/services/window";
 import type { SessionAttachmentDto } from "@/types/ipc-chat";
 import type { PendingImageAttachment } from "@/types/ui-chat";
 
@@ -17,39 +21,191 @@ import {
   type LightboxImage,
 } from "./use-composer-attachments";
 
+const IMAGE_COPY_RESET_MS = 1500;
+
 function AttachmentLightbox({
   lightboxImage,
+  isDesktop,
   onClose,
 }: {
   lightboxImage: LightboxImage | null;
+  isDesktop: boolean;
   onClose: () => void;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<"copy" | "save" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearCopyTimer();
+    };
+  }, [clearCopyTimer]);
+
   const hasFailed = lightboxImage !== null && failedUrl === lightboxImage.url;
+  const source = lightboxImage?.source;
+  const unavailable = !isDesktop || source === undefined || hasFailed;
+  const actionsDisabled = unavailable || pendingAction !== null;
+
+  async function handleCopy() {
+    if (unavailable || !source || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setPendingAction("copy");
+    setActionError(null);
+    try {
+      await copyImage({ source });
+      if (!mountedRef.current) return;
+      setCopied(true);
+      clearCopyTimer();
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopied(false);
+        }
+      }, IMAGE_COPY_RESET_MS);
+    } catch (error) {
+      if (!mountedRef.current) return;
+      clearCopyTimer();
+      setCopied(false);
+      setActionError(normalizeIpcError(error).message);
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setPendingAction(null);
+      }
+    }
+  }
+
+  async function handleSave() {
+    if (unavailable || !source || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setPendingAction("save");
+    setActionError(null);
+    try {
+      const suggestedName = lightboxImage?.suggestedName?.trim();
+      await saveImage({
+        source,
+        ...(suggestedName ? { suggestedName } : {}),
+      });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setActionError(normalizeIpcError(error).message);
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) {
+        setPendingAction(null);
+      }
+    }
+  }
+
+  const copyTitle = !isDesktop
+    ? "仅桌面应用支持复制图片"
+    : hasFailed || source === undefined
+      ? "图片不可用"
+      : pendingAction === "copy"
+        ? "正在复制图片"
+        : copied
+          ? "已复制"
+          : "复制图片";
+  const saveTitle = !isDesktop
+    ? "仅桌面应用支持下载图片"
+    : hasFailed || source === undefined
+      ? "图片不可用"
+      : pendingAction === "save"
+        ? "正在保存图片"
+        : "下载图片";
+
+  const headerActions = lightboxImage ? (
+    <>
+      <Button
+        variant="plain"
+        size="icon-md"
+        aria-label={copied ? "已复制图片" : "复制图片"}
+        aria-busy={pendingAction === "copy" ? true : undefined}
+        title={copyTitle}
+        disabled={actionsDisabled}
+        onClick={() => void handleCopy()}
+      >
+        {copied ? (
+          <Check size={16} strokeWidth={1.6} aria-hidden className="text-accent" />
+        ) : (
+          <Copy size={16} strokeWidth={1.6} aria-hidden />
+        )}
+      </Button>
+      <Button
+        variant="plain"
+        size="icon-md"
+        aria-label="下载图片"
+        aria-busy={pendingAction === "save" ? true : undefined}
+        title={saveTitle}
+        disabled={actionsDisabled}
+        onClick={() => void handleSave()}
+      >
+        <Download size={16} strokeWidth={1.6} aria-hidden />
+      </Button>
+    </>
+  ) : undefined;
 
   return (
     <Dialog
       open={lightboxImage !== null}
       title={lightboxImage?.title ?? ""}
       size="lg"
+      headerActions={headerActions}
       onClose={onClose}
     >
       {lightboxImage && (
-        <div className="flex min-h-[180px] items-center justify-center rounded-sm bg-surface-subtle p-3">
-          {hasFailed ? (
-            <div className="flex items-center gap-2 text-ui text-fg-secondary">
-              <ImageOff size={16} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
-              <span>图片不可用</span>
+        <div className="space-y-3">
+          {actionError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+            >
+              <span className="min-w-0 flex-1 break-words">{actionError}</span>
+              <Button
+                variant="plain"
+                size="icon-sm"
+                aria-label="关闭操作错误提示"
+                className="shrink-0"
+                onClick={() => setActionError(null)}
+              >
+                <X size={12} strokeWidth={1.6} aria-hidden />
+              </Button>
             </div>
-          ) : (
-            <img
-              src={lightboxImage.url}
-              alt={lightboxImage.alt ?? lightboxImage.title}
-              loading="lazy"
-              onError={() => setFailedUrl(lightboxImage.url)}
-              className="max-h-[60vh] max-w-full rounded-xs object-contain"
-            />
           )}
+          <div className="flex min-h-[180px] items-center justify-center rounded-sm bg-surface-subtle p-3">
+            {hasFailed ? (
+              <div className="flex items-center gap-2 text-ui text-fg-secondary">
+                <ImageOff size={16} strokeWidth={1.6} aria-hidden className="shrink-0 text-fg-tertiary" />
+                <span>图片不可用</span>
+              </div>
+            ) : (
+              <img
+                src={lightboxImage.url}
+                alt={lightboxImage.alt ?? lightboxImage.title}
+                loading="lazy"
+                onError={() => {
+                  setFailedUrl(lightboxImage.url);
+                  setActionError(null);
+                }}
+                className="max-h-[60vh] max-w-full rounded-xs object-contain"
+              />
+            )}
+          </div>
         </div>
       )}
     </Dialog>
@@ -58,9 +214,11 @@ function AttachmentLightbox({
 
 export function AttachmentProvider({
   sessionId,
+  isDesktop,
   children,
 }: {
   sessionId: string | null;
+  isDesktop?: boolean;
   children: ReactNode;
 }) {
   const [lightboxState, setLightboxState] = useState<{
@@ -80,6 +238,7 @@ export function AttachmentProvider({
   }, []);
 
   const lightboxImage = lightboxState.sessionId === sessionId ? lightboxState.image : null;
+  const resolvedIsDesktop = isDesktop ?? isTauriDesktop();
 
   const contextValue = useMemo<AttachmentUiContextValue>(
     () => ({
@@ -93,8 +252,9 @@ export function AttachmentProvider({
     <AttachmentUiContext.Provider value={contextValue}>
       {children}
       <AttachmentLightbox
-        key={lightboxImage ? `${sessionId ?? ""}:${lightboxImage.url}` : "closed"}
+        key={lightboxImage ? `${sessionId ?? ""}:${lightboxImage.url}:${lightboxImage.title}` : "closed"}
         lightboxImage={lightboxImage}
+        isDesktop={resolvedIsDesktop}
         onClose={closeLightbox}
       />
     </AttachmentUiContext.Provider>
@@ -154,7 +314,15 @@ function MessageAttachmentTile({
       type="button"
       aria-label={`查看${label}`}
       title={label}
-      onClick={() => openLightbox({ url, title: label, alt: label })}
+      onClick={() =>
+        openLightbox({
+          url,
+          title: label,
+          alt: label,
+          source: { kind: "blob_ref", sha256: attachment.sha256 },
+          suggestedName: label,
+        })
+      }
       className="relative inline-flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-hairline bg-surface-subtle transition-colors duration-140 ease-apple hover:border-border-strong focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
     >
       <img
