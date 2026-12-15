@@ -48,7 +48,7 @@ task: T-171
 | A3 | 全仓门禁全绿 | `python harness/bin/hx.py gate` |
 | A4 | 样式仅使用 `docs/design/tokens.md` 语义类，`design-guard` 零未豁免报错；亮/暗双模式经内置浏览器核对 `docs/design/anti-patterns.md` 第 2 节（无卡片套卡片、无彩色左竖条、无彩虹状态徽章、暗色文字与发丝线对比清晰） | 内置浏览器亮/暗双模式视觉验收（主会话核验） |
 
-- [ ] A4 亮/暗双模式内置浏览器视觉核验（待主会话执行预览核验后勾选）
+- [x] A4 亮/暗双模式内置浏览器视觉核验（已完成 1280×800 与 700×800 亮/暗双模式核验，无反模式与溢出）
 
 ## 设计要点
 - 依据 [ADR-0034](../architecture/adr/0034-resilience-resumable-turns-and-run-control.md) 第 3、5 节与 [resilience-and-run-control.md](../exec-plans/active/resilience-and-run-control.md) Phase 1，本任务作为 `T-168` 垂直切片之后的独立 `medium` 纯 UI PR 交付，零后端/IPC 耦合。
