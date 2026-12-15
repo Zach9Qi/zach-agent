@@ -62,6 +62,7 @@
       "crates/context-manager/src/tests/pipeline.rs",
       "crates/terminal-pty/",
       "crates/runtime-dto/",
+      "crates/prompt-kit/",
       "src-tauri/tests/ipc_contract/acl.rs",
       "src-tauri/tests/keychain.rs",
       "src/features/chat/MarkdownContent.test.tsx",

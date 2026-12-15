@@ -144,6 +144,29 @@ describe("design-guard：ESLint 启用校验与核心正反冒烟", () => {
     expect(missingReason.map((e) => e.message).join("\n")).toContain("design-waiver 必须写明原因");
   });
 
+  it("H-071 未声明语义颜色或字号类：拦截幽灵色/已清空默认字号，放行已声明语义类、合法非颜色类与业务枚举", async () => {
+    await expectBlocked('export const C = () => <div className="bg-surface-muted" />;\n', "未声明的语义颜色或字号类");
+    await expectBlocked('export const C = () => <div className="border border-border" />;\n', "border-border");
+    await expectBlocked('export const C = () => <div className="hover:border-t-border" />;\n', "hover:border-t-border");
+    await expectBlocked('export const C = () => <span className="text-muted-foreground" />;\n', "text-muted-foreground");
+    await expectBlocked('export const C = () => <span className="text-sm" />;\n', "text-sm");
+    await expectBlocked('export const C = () => <div className={cn("rounded-md", "bg-card/80")} />;\n', "bg-card/80");
+    await expectBlocked('export const CARD = "rounded-md border border-input bg-surface-subtle";\n', "border-input");
+    await expectBlocked('export const C = () => <div className={`flex bg-${"x"} border-border`} />;\n', "border-border");
+
+    const legalUnknownColor = [
+      'export const EVENT = { type: "text-delta", mode: "border-box" };',
+      'export const fmt = (k: string) => k;',
+      'export const C = ({ tone }: { tone: string }) => (',
+      '  <div className={`flex bg-${tone} bg-surface-subtle/80 border border-hairline border-t-2 border-b-border-strong divide-y divide-hairline ring-1 ring-inset ring-accent outline-none outline-offset-2 text-ui text-left text-ellipsis bg-transparent bg-clip-text fill-none stroke-2`}>',
+      '    <span className={fmt("text-delta")} />',
+      '  </div>',
+      ');',
+      "",
+    ].join("\n");
+    expect(await guard(legalUnknownColor)).toEqual([]);
+  });
+
   it("G-15 control-rhythm：拦截 Button 尺寸绕过/魔法宽度/同排异高/分组头非 md，放行特例与合规档位", async () => {
     const sampleCfg = (await realEslint.calculateConfigForFile(SAMPLE_FILE)) as { rules?: Record<string, unknown> };
     const testCfg = (await realEslint.calculateConfigForFile("src/features/sample/Sample.test.tsx")) as {
