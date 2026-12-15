@@ -124,32 +124,18 @@ impl ChatRuntime {
             },
         );
 
-        let provider = match self.orchestrator.build_provider_for_connection(
-            &prep.model.active.active_profile.id,
-            prep.model.active.active_profile.credential_key(),
-            &prep.model.active.active_connection,
-            prep.credentials,
-        ) {
-            Ok(provider) => provider,
-            Err(err) => {
-                cleanup_new_session_on_err(
-                    self.sessions.storage().as_ref(),
-                    is_new_session,
-                    &session_id,
-                )
-                .await;
-                return Err(err);
-            }
-        };
-        let agent_runtime = AgentRuntime::new(provider)
-            .with_storage(Arc::clone(self.sessions.storage()))
-            .with_context(Arc::clone(self.orchestrator.context()))
-            .with_tools(assembled.tools)
-            .with_hooks(assembled.hooks)
-            .with_approval_handler(approval_broker)
-            .with_cost_calculator(Arc::new(RuntimeCostCalculator::from_profile(
+        let agent_runtime = self
+            .build_turn_agent_runtime(
+                is_new_session,
+                &session_id,
                 &prep.model.active.active_profile,
-            )));
+                &prep.model.active.active_connection,
+                prep.credentials,
+                assembled.tools,
+                assembled.hooks,
+                approval_broker,
+            )
+            .await?;
 
         let used_profile_id = prep.model.active.active_profile.id.clone();
         let used_model = prep.model.active.active_model.clone();
@@ -215,6 +201,45 @@ impl ChatRuntime {
             },
             join_handle,
         ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn build_turn_agent_runtime(
+        &self,
+        is_new_session: bool,
+        session_id: &str,
+        profile: &crate::provider_config::ProviderProfileConfig,
+        connection: &crate::provider_presets::ResolvedConnection,
+        credentials: Arc<dyn agent_core::CredentialStore>,
+        tools: Vec<Arc<dyn agent_core::Tool>>,
+        hooks: Vec<Arc<dyn agent_core::Hook>>,
+        approval_broker: Arc<dyn agent_core::ApprovalHandler>,
+    ) -> Result<AgentRuntime, IpcError> {
+        let provider = match self.orchestrator.build_provider_for_connection(
+            &profile.id,
+            profile.credential_key(),
+            connection,
+            credentials,
+        ) {
+            Ok(provider) => provider,
+            Err(err) => {
+                cleanup_new_session_on_err(
+                    self.sessions.storage().as_ref(),
+                    is_new_session,
+                    session_id,
+                )
+                .await;
+                return Err(err);
+            }
+        };
+        Ok(AgentRuntime::new(provider)
+            .with_storage(Arc::clone(self.sessions.storage()))
+            .with_context(Arc::clone(self.orchestrator.context()))
+            .with_tools(tools)
+            .with_hooks(hooks)
+            .with_approval_handler(approval_broker)
+            .with_cost_calculator(Arc::new(RuntimeCostCalculator::from_profile(profile)))
+            .with_retry_sleeper(Arc::clone(self.orchestrator.retry_sleeper())))
     }
 
     #[allow(clippy::too_many_arguments)]

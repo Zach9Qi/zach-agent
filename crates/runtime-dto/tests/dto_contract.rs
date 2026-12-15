@@ -4,9 +4,9 @@ use agent_core::{
     AgentEvent, ApprovalPrompt, ApprovalRequest, CompactionDetails, CompactionRecord,
     CompactionTriggerKind, ContentBlock, ContextTelemetry, ContextTokenBreakdown,
     ContextUsageSource, CoreError, ImageSource, ModelResponse, ModelStreamEvent, PartialUsage,
-    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, SecretString, ShellKind,
-    StopReason, StreamBlockDelta, StreamBlockKind, TokenUsage, ToolImageRef, ToolOutput,
-    ToolOutputChannel, ToolResultContent,
+    ProtocolKind, ProviderRecoveryAction, ReasoningOpaque, RememberOption, RememberPayload,
+    RetryResolution, SecretString, ShellKind, StopReason, StreamBlockDelta, StreamBlockKind,
+    TokenUsage, ToolImageRef, ToolOutput, ToolOutputChannel, ToolResultContent,
 };
 use runtime_dto::{
     ChatMessageDto, ChatMessageRoleDto, ChatStreamEnvelope, ChatStreamEvent, ContextStatusDto,
@@ -35,12 +35,63 @@ fn ipc_error_redacts_secrets_and_maps_core_errors() {
     let provider_err = to_ipc_error(&CoreError::Provider {
         message: "upstream failed with sk-proj-SECRETVALUE987654321".into(),
         status_code: Some(429),
-        retryable: true,
+        recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
         code: Some("rate_limit".into()),
+        retry_after_ms: Some(2_000),
     });
     assert_eq!(provider_err.code, IpcErrorCode::ProviderError);
     assert!(provider_err.retryable);
     assert!(!provider_err.message.contains("SECRETVALUE"));
+
+    let fatal_provider_err = to_ipc_error(&CoreError::Provider {
+        message: "quota exhausted".into(),
+        status_code: Some(429),
+        recovery: ProviderRecoveryAction::Fatal,
+        code: Some("insufficient_quota".into()),
+        retry_after_ms: None,
+    });
+    assert_eq!(fatal_provider_err.code, IpcErrorCode::ProviderError);
+    assert!(!fatal_provider_err.retryable);
+
+    // T-166 新增重试事件在 T-167 扩展 DTO 前由投影函数显式跳过，不破坏现有前端 DTO 形状。
+    assert_eq!(
+        project_agent_event(&AgentEvent::StepAttemptFailed {
+            session_id: "s-1".into(),
+            step_index: 0,
+            attempt_index: 0,
+            model: "gpt-5".into(),
+            recovery: ProviderRecoveryAction::TransientTransport,
+            error_code: Some("stream_idle_timeout".into()),
+            error_message: "idle".into(),
+            retry_after_ms: None,
+            had_partial_output: true,
+            duration_ms: 120,
+            first_token_ms: Some(40),
+        }),
+        None
+    );
+    assert_eq!(
+        project_agent_event(&AgentEvent::StepRetryScheduled {
+            session_id: "s-1".into(),
+            step_index: 0,
+            attempt_index: 1,
+            max_attempts: 5,
+            delay_ms: 1_000,
+            reason: "rate_limit".into(),
+            recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+            reset_draft: true,
+        }),
+        None
+    );
+    assert_eq!(
+        project_agent_event(&AgentEvent::StepRetryResolved {
+            session_id: "s-1".into(),
+            step_index: 0,
+            attempt_index: 1,
+            resolution: RetryResolution::SkippedWait,
+        }),
+        None
+    );
 
     let write_input = TerminalWriteInput {
         terminal_id: "term_1".into(),
@@ -933,8 +984,9 @@ fn input_dtos_redact_debug_reject_legacy_fields_and_ipc_error_redacts_patterns()
             "Authorization: Bearer \"quoted_auth_bearer_89\" Authorization: Basic 'quoted_basic_90'"
         )
         .into(),
-        retryable: true,
+        recovery: ProviderRecoveryAction::Fatal,
         status_code: Some(401),
+        retry_after_ms: None,
     });
     for leak in [
         "sk-ant-api03-secret-99999",

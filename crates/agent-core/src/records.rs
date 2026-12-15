@@ -72,6 +72,33 @@ pub struct TraceToolRecord {
     pub status: TraceToolStatus,
 }
 
+/// Trace 中单次模型调用尝试（Attempt）的结局状态（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceAttemptStatus {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// 单步内一次模型调用尝试的观测记录（与失败 `Attempt` 隔离，不写 `messages` 表）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TraceAttemptRecord {
+    pub attempt_index: u32,
+    pub model: String,
+    pub status: TraceAttemptStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    #[serde(default)]
+    pub had_partial_output: bool,
+    pub created_at_ms: i64,
+}
+
 /// 单步 Trace 的终态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +175,9 @@ pub struct TraceEntry {
     /// 本步模型调用的实际费用（微美元）；未配置模型定价或调用在返回用量前失败时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_micro_usd: Option<u64>,
+    /// 本步模型调用各次尝试的时间轴明细（未发生重试/失败时为空；ADR-0034 第 3 节）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<TraceAttemptRecord>,
     pub created_at_ms: i64,
 }
 

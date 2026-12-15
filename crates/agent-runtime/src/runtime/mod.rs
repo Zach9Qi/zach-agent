@@ -39,7 +39,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agent_core::{Context, CoreError, CredentialStore, Hook, Storage, Tool, ToolOutputChannel};
+use agent_core::{
+    Context, CoreError, CredentialStore, Hook, RetrySleeper, Storage, Tool, ToolOutputChannel,
+};
+use provider_common::ResettableHttpClient;
 use security_redact::LineRedactor;
 use terminal_pty::{PtyManager, ShellProbe};
 
@@ -132,33 +135,45 @@ impl fmt::Debug for ChatRuntime {
 }
 
 impl ChatRuntime {
-    /// 使用外部注入的凭据存储、默认共享 `reqwest::Client` 与内存会话存储构造运行时。
+    /// 使用外部注入的凭据存储、默认可重置 HTTP 客户端（工厂重建模式）与内存会话存储构造运行时。
     pub fn new(
         config_dir: PathBuf,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Self, CoreError> {
-        let http_client =
-            reqwest::Client::builder()
-                .build()
-                .map_err(|err| CoreError::Internal {
-                    message: format!("构造共享 HTTP 客户端失败: {err}"),
-                })?;
-        Self::with_components(config_dir, credentials, http_client)
+        let http_client = ResettableHttpClient::new_default()?;
+        Ok(Self::with_resettable_http_client(
+            config_dir,
+            credentials,
+            http_client,
+        ))
     }
 
-    /// 注入自定义配置目录、凭据存储与 HTTP 客户端（解析同目录下 `providers.json`/`settings.json`/`policy.json`，供测试隔离宿主机凭据与代理）。
+    /// 注入自定义配置目录、凭据存储与固定 HTTP 客户端（解析同目录下 `providers.json`/`settings.json`/`policy.json`，
+    /// 以 `from_fixed_client` 保护单测与 `e2e_harness` 的无代理客户端不被 `reset_transport()` 覆写）。
     pub fn with_components(
         config_dir: PathBuf,
         credentials: Arc<dyn CredentialStore>,
         http_client: reqwest::Client,
     ) -> Result<Self, CoreError> {
-        Ok(Self {
+        Ok(Self::with_resettable_http_client(
+            config_dir,
+            credentials,
+            ResettableHttpClient::from_fixed_client(http_client),
+        ))
+    }
+
+    fn with_resettable_http_client(
+        config_dir: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+        http_client: ResettableHttpClient,
+    ) -> Self {
+        Self {
             config: RuntimeConfigState::load(&config_dir),
             sessions: SessionExecutionState::new(),
             approvals: RuntimeApprovalState::new(),
             orchestrator: RuntimeOrchestrator::new(credentials, http_client),
             terminals: TerminalOrchestrator::default(),
-        })
+        }
     }
 
     /// 显式指定独立 `policy.json` 路径并重新加载持久化安全策略（供集成测试隔离）。
@@ -179,6 +194,13 @@ impl ChatRuntime {
     #[must_use]
     pub fn with_context(mut self, context: Arc<dyn Context>) -> Self {
         self.orchestrator.set_context(context);
+        self
+    }
+
+    /// 替换重试退避休眠实现（默认注入 `TokioRetrySleeper`；测试可注入空休眠避免真实等待）。
+    #[must_use]
+    pub fn with_retry_sleeper(mut self, sleeper: Arc<dyn RetrySleeper>) -> Self {
+        self.orchestrator.set_retry_sleeper(sleeper);
         self
     }
 

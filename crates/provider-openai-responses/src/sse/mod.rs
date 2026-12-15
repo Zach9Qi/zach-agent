@@ -10,7 +10,7 @@ mod wire;
 
 use std::collections::VecDeque;
 
-use agent_core::{CoreError, ModelStreamEvent, SecretString};
+use agent_core::{CoreError, ModelStreamEvent, ProviderRecoveryAction, SecretString};
 use provider_common::{
     SseEventDecoder, SseFrame, SseLineFramer, invalid_utf8_error, parse_sse_json_frame,
     stream_disconnected_error,
@@ -201,7 +201,8 @@ impl SseDecoder {
                         out.push_back(Err(CoreError::Provider {
                             code: Some("response_failed".into()),
                             message: "OpenAI Responses 响应失败".into(),
-                            retryable: false,
+                            recovery: ProviderRecoveryAction::Fatal,
+                            retry_after_ms: None,
                             status_code: None,
                         }));
                     }
@@ -212,7 +213,8 @@ impl SseDecoder {
                 out.push_back(Err(CoreError::Provider {
                     code: Some("response_cancelled".into()),
                     message: "OpenAI Responses 响应被服务端取消".into(),
-                    retryable: false,
+                    recovery: ProviderRecoveryAction::Fatal,
+                    retry_after_ms: None,
                     status_code: None,
                 }));
             }
@@ -290,7 +292,8 @@ impl SseDecoder {
                 out.push_back(Err(CoreError::Provider {
                     code: Some("invalid_sse_event".into()),
                     message: format!("解析 OpenAI Responses SSE 事件结构失败: {err}"),
-                    retryable: false,
+                    recovery: ProviderRecoveryAction::Fatal,
+                    retry_after_ms: None,
                     status_code: None,
                 }));
                 None

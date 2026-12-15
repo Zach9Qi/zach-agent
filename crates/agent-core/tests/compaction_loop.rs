@@ -12,10 +12,10 @@ use agent_core::{
     ContextInput, ContextTelemetry, ContextTokenBreakdown, ContextUsageSource, CoreError,
     CostCalculator, Hook, LastStepUsage, Message, ModelProvider, ModelRequest, ModelStream,
     ModelStreamEvent, NoopStorage, PartialUsage, PostModelContextInput, PreparedContext,
-    PromptCachePolicy, ProtocolKind, ReasoningConfig, ReasoningEffort, Role, RunOutcome,
-    StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt,
-    TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress, TurnRequest,
-    lock_unpoisoned, run_compaction,
+    PromptCachePolicy, ProtocolKind, ProviderRecoveryAction, ReasoningConfig, ReasoningEffort,
+    Role, RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    SystemPrompt, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolProgress,
+    TurnRequest, lock_unpoisoned, run_compaction,
 };
 use serde_json::json;
 
@@ -272,7 +272,8 @@ fn overflow_err() -> CoreError {
     CoreError::Provider {
         message: "prompt is too long".into(),
         status_code: Some(400),
-        retryable: false,
+        recovery: ProviderRecoveryAction::ContextOverflow,
+        retry_after_ms: None,
         code: Some("context_length_exceeded".into()),
     }
 }
@@ -1240,7 +1241,8 @@ fn cost_calculator_handles_pre_stream_error_free_model_and_retry() {
         CoreError::Provider {
             message: "auth failed".into(),
             status_code: Some(401),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: None,
             code: None,
         },
     )]))

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,25 @@ pub trait ModelProvider: Send + Sync {
         request: ModelRequest,
         cancel: CancelToken,
     ) -> BoxFuture<'_, Result<ModelStream, CoreError>>;
+
+    /// 重置底层传输连接池（用于断流或空闲超时重连前绕开僵死 HTTP/2 连接）。
+    fn reset_transport(&self) {}
+}
+
+/// 重试退避休眠 SPI（解耦 `agent-core` / `context-manager` 与具体异步定时器运行时）。
+pub trait RetrySleeper: Send + Sync {
+    /// 异步等待指定退避时长；当外层因取消或跳过等待丢弃该 `Future` 时应立即终止计时。
+    fn sleep(&self, delay: Duration) -> BoxFuture<'_, ()>;
+}
+
+/// 默认零等待休眠器（供纯内核单测与无异步定时器环境使用）。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopRetrySleeper;
+
+impl RetrySleeper for NoopRetrySleeper {
+    fn sleep(&self, _delay: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// 工具的能力分级（未覆写时默认 `ExternalAction`，遵守 fail-closed）。

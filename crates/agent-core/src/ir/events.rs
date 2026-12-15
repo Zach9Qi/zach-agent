@@ -3,10 +3,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::error::ProviderRecoveryAction;
+
 use super::{
     ApprovalRequest, CompactionRecord, CompactionTriggerKind, ContextTelemetry, Message,
     ModelResponse, ModelStreamEvent, StopReason, TokenUsage, ToolOutput,
 };
+
+/// 单步重试退避等待的结束方式（ADR-0034 第 3 节）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryResolution {
+    Triggered,
+    SkippedWait,
+    Cancelled,
+}
 
 /// 单轮 ReAct 执行的终态分类。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +73,42 @@ pub enum AgentEvent {
         step_index: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+    },
+    /// 单步内一次模型调用尝试失败（ADR-0034 第 3 节；`attempt_index` 0-based）。
+    StepAttemptFailed {
+        session_id: String,
+        step_index: u32,
+        attempt_index: u32,
+        model: String,
+        recovery: ProviderRecoveryAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+        error_message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        had_partial_output: bool,
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first_token_ms: Option<u64>,
+    },
+    /// 单步已排期下一次重试退避等待（`attempt_index` 为即将执行的 0-based 尝试序号，`max_attempts = max_retries + 1`）。
+    StepRetryScheduled {
+        session_id: String,
+        step_index: u32,
+        attempt_index: u32,
+        max_attempts: u32,
+        delay_ms: u64,
+        reason: String,
+        recovery: ProviderRecoveryAction,
+        /// `true` 表示前一次失败尝试已吐出残缺文本/思考，前端应清空未定稿残字。
+        reset_draft: bool,
+    },
+    /// 单步重试退避等待结束（自然到期触发、手动跳过等待或运行取消）。
+    StepRetryResolved {
+        session_id: String,
+        step_index: u32,
+        attempt_index: u32,
+        resolution: RetryResolution,
     },
     ModelStream {
         session_id: String,

@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore, Message,
-    ModelProvider, ModelRequest, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
-    ResponseAccumulator, Role, RunOutcome, StopReason, SystemPrompt, Tool, ToolCallContext,
-    ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
+    ModelProvider, ModelRequest, ProtocolKind, ProviderRecoveryAction, ReasoningConfig,
+    ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role, RunOutcome, StopReason,
+    SystemPrompt, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent,
+    TurnRequest,
 };
 use provider_common::test_support::{
     MemoryCredentials, MockReply, expect_stream_err, next_event, no_proxy_client,
@@ -397,7 +398,7 @@ async fn mid_stream_disconnect_without_terminal_event_returns_error_without_sile
     assert!(matches!(
         saw_error.expect("未收到终止事件提前断连必须在流内返回错误"),
         CoreError::Provider {
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         }
     ));
@@ -476,11 +477,11 @@ async fn sse_failed_and_error_events_redact_unprefixed_custom_gateway_secret() {
             CoreError::Provider {
                 code,
                 message,
-                retryable,
+                recovery,
                 ..
             } => {
                 assert_eq!(code.as_deref(), Some(expected_code));
-                assert!(!retryable);
+                assert_eq!(*recovery, ProviderRecoveryAction::Fatal);
                 assert!(!message.contains(custom_gw_secret));
                 assert!(message.contains("[REDACTED]"));
             }

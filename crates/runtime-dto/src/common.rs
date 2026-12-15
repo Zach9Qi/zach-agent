@@ -174,10 +174,10 @@ pub fn to_ipc_error(err: &CoreError) -> IpcError {
             message: redact_sensitive_text(message),
             retryable: false,
         },
-        CoreError::Provider { retryable, .. } => IpcError {
+        CoreError::Provider { recovery, .. } => IpcError {
             code: IpcErrorCode::ProviderError,
             message: redact_sensitive_text(&err.to_string()),
-            retryable: *retryable,
+            retryable: recovery.is_retryable(),
         },
         CoreError::Storage { message } => IpcError {
             code: IpcErrorCode::StorageError,

@@ -69,6 +69,7 @@ pub(super) fn trace_from(spec: &TraceSpec<'_>) -> TraceEntry {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: spec.created,
     }
 }

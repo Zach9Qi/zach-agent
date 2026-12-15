@@ -1,4 +1,4 @@
-//! `provider-common` 公共流式 HTTP POST、退避重试、取消、截断传输、401 脱敏与超窗不重试集成测试。
+//! `provider-common` 公共流式 HTTP POST 单次直出、三阶段超时、伪 429 剔除、可重置客户端、取消与脱敏集成测试。
 //!
 //! 承载从三协议 `tests/http_stream.rs` 下沉收口的公共传输层行为；各协议仅保留专有端点、请求体、头部与 SSE 事件映射测试。
 
@@ -9,14 +9,15 @@ use std::time::{Duration, Instant};
 
 use agent_core::{
     CancelSource, CancelToken, CoreError, CredentialStore, ModelStream, ModelStreamEvent,
-    SecretString, StopReason, StreamBlockDelta,
+    ProviderRecoveryAction, SecretString, StopReason, StreamBlockDelta,
 };
 use provider_common::test_support::{
     MemoryCredentials, MockReply, RecordedHttp, expect_stream_err, next_event, no_proxy_client,
     read_http, spawn_http_server,
 };
 use provider_common::{
-    ProviderRequestContext, RetryConfig, SseEventDecoder, SseFrame, SseLineFramer,
+    CONNECT_TIMEOUT_CODE, INSUFFICIENT_QUOTA_CODE, ResettableHttpClient, STREAM_IDLE_TIMEOUT_CODE,
+    SseEventDecoder, SseFrame, SseLineFramer, StreamRequestContext, StreamTimeoutConfig,
     build_bearer_headers, invalid_sse_json_error, invalid_utf8_error, open_json_sse_stream,
     stream_disconnected_error,
 };
@@ -96,30 +97,22 @@ fn minimal_sse(text: &str) -> String {
     format!("data: {}\n\ndata: [DONE]\n\n", json!({ "text": text }))
 }
 
-fn fast_retry() -> RetryConfig {
-    RetryConfig {
-        max_retries: 2,
-        initial_backoff: Duration::from_millis(5),
-        max_backoff: Duration::from_millis(10),
-    }
-}
-
 async fn open_echo_stream(
     client: &reqwest::Client,
     creds: &dyn CredentialStore,
     key: &str,
     endpoint: &str,
-    retry: RetryConfig,
+    timeouts: StreamTimeoutConfig,
     cancel: CancelToken,
 ) -> Result<ModelStream, CoreError> {
     let body = json!({ "stream": true });
     open_json_sse_stream(
-        ProviderRequestContext {
+        StreamRequestContext {
             client,
             credentials: creds,
             credential_key: key,
             endpoint,
-            retry,
+            timeouts,
         },
         &body,
         cancel,
@@ -153,77 +146,264 @@ async fn collect_first_stream_err(stream: &mut ModelStream) -> CoreError {
 }
 
 #[tokio::test]
-async fn retries_429_with_retry_after_zero_and_succeeds_on_second_attempt() {
-    let (base_url, reqs) = spawn_http_server(vec![
-        MockReply::raw(
-            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Type: application/json\r\nContent-Length: 48\r\nConnection: close\r\n\r\n{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"x\"}}",
+async fn streaming_post_performs_single_attempt_and_preserves_retry_after_above_60s() {
+    for (status, expected_recovery, raw_retry_after, expected_ms) in [
+        (
+            429u16,
+            ProviderRecoveryAction::RateLimitedOrOverloaded,
+            Some("120"),
+            Some(120_000u64),
         ),
-        MockReply::sse(minimal_sse("重试成功")),
-    ])
-    .await;
-    let client = no_proxy_client();
-    let creds = MemoryCredentials::with_key("k", "sk-retry-ok");
-    let mut stream = open_echo_stream(
-        &client,
-        creds.as_ref(),
-        "k",
-        &format!("{base_url}/v1/stream"),
-        RetryConfig {
-            max_retries: 2,
-            initial_backoff: Duration::from_secs(10),
-            max_backoff: Duration::from_secs(10),
-        },
-        CancelSource::new().token(),
-    )
-    .await
-    .expect("Retry-After: 0 重试后应建连成功");
-
-    assert_eq!(collect_stream_text(&mut stream).await, "重试成功");
-    assert_eq!(reqs.lock().unwrap().len(), 2);
-}
-
-#[tokio::test]
-async fn stops_retrying_after_max_retries_on_persistent_429_503_and_529() {
-    let body = r#"{"error":{"type":"overloaded_error","message":"busy"}}"#;
-    for status in [429u16, 503u16, 529u16] {
+        (
+            529u16,
+            ProviderRecoveryAction::RateLimitedOrOverloaded,
+            Some("95"),
+            Some(95_000u64),
+        ),
+        (
+            503u16,
+            ProviderRecoveryAction::TransientTransport,
+            None,
+            None,
+        ),
+    ] {
+        let body = r#"{"error":{"type":"overloaded_error","message":"upstream busy"}}"#;
+        let retry_hdr = raw_retry_after
+            .map(|v| format!("Retry-After: {v}\r\n"))
+            .unwrap_or_default();
         let raw = format!(
-            "HTTP/1.1 {status} Transient\r\nRetry-After: 0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status} Transient\r\n{retry_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let (base_url, reqs) = spawn_http_server(vec![
-            MockReply::raw(raw.clone()),
-            MockReply::raw(raw.clone()),
             MockReply::raw(raw),
+            MockReply::sse(minimal_sse("不应到达")),
         ])
         .await;
         let client = no_proxy_client();
-        let creds = MemoryCredentials::with_key("k", "sk-exhaust");
+        let creds = MemoryCredentials::with_key("k", "sk-single-attempt");
+
         let err = expect_stream_err(
             open_echo_stream(
                 &client,
                 creds.as_ref(),
                 "k",
                 &format!("{base_url}/v1/stream"),
-                fast_retry(),
+                StreamTimeoutConfig::default(),
                 CancelSource::new().token(),
             )
             .await,
-            "持久瞬态错误耗尽重试必须报错",
+            "流式 POST 遇瞬态/限流错误应直接上抛",
         );
         assert_eq!(
             reqs.lock().unwrap().len(),
-            3,
-            "status={status} 应尝试 1+2 次"
+            1,
+            "status={status} 流式 POST 必须仅发起 1 次请求（max_retries = 0）"
         );
-        assert!(matches!(
-            err,
-            CoreError::Provider {
-                retryable: true,
-                status_code: Some(s),
-                ..
-            } if s == status
-        ));
+        assert!(
+            matches!(
+                err,
+                CoreError::Provider {
+                    recovery,
+                    retry_after_ms,
+                    status_code: Some(s),
+                    ..
+                } if s == status && recovery == expected_recovery && retry_after_ms == expected_ms
+            ),
+            "status={status} 实际错误：{err:?}"
+        );
     }
+}
+
+#[tokio::test]
+async fn streaming_post_classifies_http_billing_pseudo_429_as_fatal_without_retry() {
+    let cases = [
+        (
+            r#"{"error":{"code":"insufficient_quota","type":"rate_limit_error","message":"You exceeded your current quota"}}"#,
+            INSUFFICIENT_QUOTA_CODE,
+        ),
+        (
+            r#"{"error":{"code":5001,"type":"rate_limit_error","message":"quota exceeded"}}"#,
+            INSUFFICIENT_QUOTA_CODE,
+        ),
+        (
+            r#"{"error":{"code":"billing_hard_limit_reached","type":"rate_limit_error","message":"Billing hard limit has been reached"}}"#,
+            "billing_hard_limit_reached",
+        ),
+    ];
+    for (body, expected_code) in cases {
+        let raw = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let (base_url, reqs) = spawn_http_server(vec![MockReply::raw(raw)]).await;
+        let client = no_proxy_client();
+        let creds = MemoryCredentials::with_key("k", "sk-billing");
+
+        let err = expect_stream_err(
+            open_echo_stream(
+                &client,
+                creds.as_ref(),
+                "k",
+                &format!("{base_url}/v1/stream"),
+                StreamTimeoutConfig::default(),
+                CancelSource::new().token(),
+            )
+            .await,
+            "伪 429 欠费必须直接报错",
+        );
+        assert_eq!(reqs.lock().unwrap().len(), 1);
+        assert!(
+            matches!(
+                err,
+                CoreError::Provider {
+                    code: Some(ref c),
+                    recovery: ProviderRecoveryAction::Fatal,
+                    retry_after_ms: None,
+                    status_code: Some(429),
+                    ..
+                } if c == expected_code
+            ),
+            "欠费伪 429 必须判 Fatal 且规范化 code={expected_code}，实际：{err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn streaming_post_enforces_connect_headers_ttfb_and_stream_idle_timeouts() {
+    let client = no_proxy_client();
+    let creds = MemoryCredentials::with_key("k", "sk-timeouts");
+
+    // 1. 阶段 1：建连 + 响应头超时 -> connect_timeout + TransientTransport
+    let (base_hdr, reqs_hdr) = spawn_http_server(vec![MockReply::HangUntilDrop {
+        arrived: None,
+        disconnected: None,
+    }])
+    .await;
+    let err_hdr = expect_stream_err(
+        open_echo_stream(
+            &client,
+            creds.as_ref(),
+            "k",
+            &format!("{base_hdr}/v1/stream"),
+            StreamTimeoutConfig {
+                connect_and_headers: Duration::from_millis(80),
+                first_event: Duration::from_secs(5),
+                idle: Duration::from_secs(5),
+            },
+            CancelSource::new().token(),
+        )
+        .await,
+        "建连等待响应头超时必须报错",
+    );
+    assert_eq!(reqs_hdr.lock().unwrap().len(), 1);
+    assert!(matches!(
+        err_hdr,
+        CoreError::Provider {
+            code: Some(ref c),
+            recovery: ProviderRecoveryAction::TransientTransport,
+            ..
+        } if c == CONNECT_TIMEOUT_CODE
+    ));
+
+    // 2. 阶段 2：200 OK 后未产出首事件（TTFB 超时）-> stream_idle_timeout + TransientTransport
+    let listener_ttfb = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr_ttfb = listener_ttfb.local_addr().expect("地址失败");
+    let srv_ttfb = tokio::spawn(async move {
+        let (mut socket, _) = listener_ttfb.accept().await.expect("accept 失败");
+        let _ = read_http(&mut socket).await;
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: keepalive\n\n";
+        let _ = socket.write_all(head.as_bytes()).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let mut ttfb_stream = open_echo_stream(
+        &client,
+        creds.as_ref(),
+        "k",
+        &format!("http://{addr_ttfb}/v1/stream"),
+        StreamTimeoutConfig {
+            connect_and_headers: Duration::from_secs(5),
+            first_event: Duration::from_millis(80),
+            idle: Duration::from_secs(5),
+        },
+        CancelSource::new().token(),
+    )
+    .await
+    .expect("200 响应头应建连成功");
+    let err_ttfb = collect_first_stream_err(&mut ttfb_stream).await;
+    assert!(matches!(
+        err_ttfb,
+        CoreError::Provider {
+            code: Some(ref c),
+            recovery: ProviderRecoveryAction::TransientTransport,
+            ..
+        } if c == STREAM_IDLE_TIMEOUT_CODE
+    ));
+    srv_ttfb.abort();
+
+    // 3. 阶段 3：收到首事件后帧间空闲超时 -> stream_idle_timeout + TransientTransport
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (base_idle, _) = spawn_http_server(vec![MockReply::GatedSse {
+        first_chunk: "data: {\"text\":\"首事件\"}\n\n".into(),
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+        tail_chunk: "data: [DONE]\n\n".into(),
+    }])
+    .await;
+    let mut idle_stream = open_echo_stream(
+        &client,
+        creds.as_ref(),
+        "k",
+        &format!("{base_idle}/v1/stream"),
+        StreamTimeoutConfig {
+            connect_and_headers: Duration::from_secs(5),
+            first_event: Duration::from_secs(5),
+            idle: Duration::from_millis(80),
+        },
+        CancelSource::new().token(),
+    )
+    .await
+    .expect("首包建连应成功");
+    assert!(matches!(
+        next_event(&mut idle_stream).await,
+        Some(Ok(ModelStreamEvent::BlockDelta { .. }))
+    ));
+    let err_idle = collect_first_stream_err(&mut idle_stream).await;
+    assert!(matches!(
+        err_idle,
+        CoreError::Provider {
+            code: Some(ref c),
+            recovery: ProviderRecoveryAction::TransientTransport,
+            ..
+        } if c == STREAM_IDLE_TIMEOUT_CODE
+    ));
+    release.notify_one();
+}
+
+#[test]
+fn resettable_http_client_rebuilds_in_factory_mode_and_preserves_fixed_client() {
+    let build_calls = Arc::new(AtomicUsize::new(0));
+    let build_calls_ref = Arc::clone(&build_calls);
+    let factory_client = ResettableHttpClient::with_factory(move || {
+        build_calls_ref.fetch_add(1, Ordering::SeqCst);
+        Ok(no_proxy_client())
+    })
+    .expect("工厂模式构造应成功");
+    assert!(factory_client.is_reconstructible());
+    assert_eq!(build_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(factory_client.reset_count(), 0);
+
+    let cloned = factory_client.clone();
+    assert!(cloned.reset());
+    assert_eq!(build_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(factory_client.reset_count(), 1);
+    assert_eq!(cloned.reset_count(), 1);
+
+    let fixed = ResettableHttpClient::from_fixed_client(no_proxy_client());
+    assert!(!fixed.is_reconstructible());
+    assert!(!fixed.reset());
+    assert_eq!(fixed.reset_count(), 0);
 }
 
 #[tokio::test]
@@ -259,26 +439,23 @@ async fn non_retryable_4xx_and_501_505_fail_immediately_with_numeric_code_and_re
                 creds.as_ref(),
                 "k",
                 &endpoint,
-                fast_retry(),
+                StreamTimeoutConfig::default(),
                 CancelSource::new().token(),
             )
             .await,
             "非重试状态码必须立即报错",
         );
-        assert_eq!(
-            reqs.lock().unwrap().len(),
-            idx,
-            "HTTP {expected_status} 不得重试"
-        );
+        assert_eq!(reqs.lock().unwrap().len(), idx);
         match err {
             CoreError::Provider {
                 code,
                 message,
-                retryable,
+                recovery,
                 status_code,
+                ..
             } => {
                 assert_eq!(status_code, Some(expected_status));
-                assert!(!retryable);
+                assert_eq!(recovery, ProviderRecoveryAction::Fatal);
                 assert_eq!(code.as_deref(), expected_code);
                 if expected_status == 501 {
                     assert!(!message.contains("tok_88"));
@@ -305,7 +482,7 @@ async fn pre_cancelled_token_makes_zero_credential_reads_and_zero_requests() {
             creds.as_ref(),
             "k",
             "http://127.0.0.1:9/v1/stream",
-            fast_retry(),
+            StreamTimeoutConfig::default(),
             source.token(),
         )
         .await,
@@ -313,46 +490,6 @@ async fn pre_cancelled_token_makes_zero_credential_reads_and_zero_requests() {
     );
     assert_eq!(err, CoreError::Cancelled);
     assert_eq!(creds.read_count(), 0);
-}
-
-#[tokio::test]
-async fn cancel_during_retry_after_sleep_aborts_within_200ms() {
-    let (base_url, reqs) = spawn_http_server(vec![MockReply::raw(
-        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-    )])
-    .await;
-    let client = no_proxy_client();
-    let creds = MemoryCredentials::with_key("k", "sk-cancel-sleep");
-    let source = CancelSource::new();
-    let trigger = source.clone();
-
-    let handle = tokio::spawn(async move {
-        open_echo_stream(
-            &client,
-            creds.as_ref(),
-            "k",
-            &format!("{base_url}/v1/stream"),
-            RetryConfig {
-                max_retries: 2,
-                initial_backoff: Duration::from_secs(30),
-                max_backoff: Duration::from_secs(30),
-            },
-            source.token(),
-        )
-        .await
-    });
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while reqs.lock().unwrap().is_empty() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert_eq!(reqs.lock().unwrap().len(), 1);
-    let t0 = Instant::now();
-    trigger.cancel();
-
-    let err = expect_stream_err(handle.await.expect("任务 panic"), "sleep 取消必须报错");
-    assert_eq!(err, CoreError::Cancelled);
-    assert!(t0.elapsed() < Duration::from_millis(200));
 }
 
 #[tokio::test]
@@ -375,7 +512,7 @@ async fn cancel_while_waiting_for_response_headers_aborts_within_200ms() {
             creds.as_ref(),
             "k",
             &format!("{base_url}/v1/stream"),
-            fast_retry(),
+            StreamTimeoutConfig::default(),
             token,
         )
         .await
@@ -415,7 +552,7 @@ async fn cancel_during_hanging_stream_aborts_and_releases_connection() {
         creds.as_ref(),
         "k",
         &format!("{base_url}/v1/stream"),
-        fast_retry(),
+        StreamTimeoutConfig::default(),
         source.token(),
     )
     .await
@@ -441,122 +578,41 @@ async fn cancel_during_hanging_stream_aborts_and_releases_connection() {
 }
 
 #[tokio::test]
-async fn retries_pre_first_byte_transport_error_and_reports_retryable_on_exhaustion() {
-    let listener1 = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
-    let addr1 = listener1.local_addr().expect("地址失败");
-    let hits1 = Arc::new(AtomicUsize::new(0));
-    let hits1_srv = Arc::clone(&hits1);
-    let srv1 = tokio::spawn(async move {
-        for attempt in 0..2 {
-            let (mut socket, _) = listener1.accept().await.expect("accept 失败");
-            let _ = read_http(&mut socket).await;
-            hits1_srv.fetch_add(1, Ordering::SeqCst);
-            if attempt == 0 {
-                drop(socket);
-            } else {
-                let sse = minimal_sse("恢复");
-                let raw = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
-                    sse.len()
-                );
-                let _ = socket.write_all(raw.as_bytes()).await;
-            }
-        }
+async fn pre_first_byte_transport_error_does_not_silently_retry_and_returns_transient() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
+    let addr = listener.local_addr().expect("地址失败");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let srv = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept 失败");
+        let _ = read_http(&mut socket).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        drop(socket);
     });
     let client = no_proxy_client();
-    let creds = MemoryCredentials::with_key("k", "sk-tr-recover");
-    let mut stream = open_echo_stream(
-        &client,
-        creds.as_ref(),
-        "k",
-        &format!("http://{addr1}/v1/stream"),
-        fast_retry(),
-        CancelSource::new().token(),
-    )
-    .await
-    .expect("首包前断连重试后应成功");
-    assert_eq!(collect_stream_text(&mut stream).await, "恢复");
-    assert_eq!(hits1.load(Ordering::SeqCst), 2);
-    srv1.await.expect("server1 失败");
-
-    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("绑定失败");
-    let addr2 = listener2.local_addr().expect("地址失败");
-    let hits2 = Arc::new(AtomicUsize::new(0));
-    let hits2_srv = Arc::clone(&hits2);
-    let srv2 = tokio::spawn(async move {
-        for _ in 0..3 {
-            let (mut socket, _) = listener2.accept().await.expect("accept 失败");
-            let _ = read_http(&mut socket).await;
-            hits2_srv.fetch_add(1, Ordering::SeqCst);
-            drop(socket);
-        }
-    });
+    let creds = MemoryCredentials::with_key("k", "sk-tr-once");
     let err = expect_stream_err(
         open_echo_stream(
             &client,
             creds.as_ref(),
             "k",
-            &format!("http://{addr2}/v1/stream"),
-            fast_retry(),
+            &format!("http://{addr}/v1/stream"),
+            StreamTimeoutConfig::default(),
             CancelSource::new().token(),
         )
         .await,
-        "持续首包前断连耗尽重试必须报错",
+        "首包前断连必须直接报错而不静默重试",
     );
-    assert_eq!(hits2.load(Ordering::SeqCst), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(matches!(
         err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "transport_error"
     ));
-    srv2.await.expect("server2 失败");
-}
-
-#[tokio::test]
-async fn retries_503_without_retry_after_using_exponential_backoff() {
-    let err_503 = MockReply::error(
-        503,
-        r#"{"error":{"message":"temporarily unavailable","type":"server_error"}}"#,
-    );
-    let err_503_2 = MockReply::error(
-        503,
-        r#"{"error":{"message":"temporarily unavailable","type":"server_error"}}"#,
-    );
-    let (base_url, reqs) = spawn_http_server(vec![
-        err_503,
-        err_503_2,
-        MockReply::sse(minimal_sse("退避恢复")),
-    ])
-    .await;
-    let client = no_proxy_client();
-    let creds = MemoryCredentials::with_key("k", "sk-backoff");
-
-    let started = Instant::now();
-    let mut stream = open_echo_stream(
-        &client,
-        creds.as_ref(),
-        "k",
-        &format!("{base_url}/v1/stream"),
-        RetryConfig {
-            max_retries: 2,
-            initial_backoff: Duration::from_millis(25),
-            max_backoff: Duration::from_millis(60),
-        },
-        CancelSource::new().token(),
-    )
-    .await
-    .expect("503 指数退避重试后应成功");
-    let elapsed = started.elapsed();
-
-    assert_eq!(collect_stream_text(&mut stream).await, "退避恢复");
-    assert_eq!(reqs.lock().unwrap().len(), 3);
-    assert!(
-        elapsed >= Duration::from_millis(50),
-        "预期经过指数退避（>= 50ms），实际：{elapsed:?}"
-    );
+    srv.await.expect("server 失败");
 }
 
 #[tokio::test]
@@ -576,7 +632,7 @@ async fn mid_stream_truncated_content_length_triggers_transport_error_without_re
         creds.as_ref(),
         "gw",
         &format!("{base_url}/gw/{custom_secret}"),
-        fast_retry(),
+        StreamTimeoutConfig::default(),
         CancelSource::new().token(),
     )
     .await
@@ -587,7 +643,7 @@ async fn mid_stream_truncated_content_length_triggers_transport_error_without_re
         err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
             ..
         } if c == "transport_error"
     ));
@@ -617,14 +673,13 @@ async fn missing_credential_and_401_return_clear_redacted_errors_for_sk_and_cust
     let client = no_proxy_client();
     let endpoint = format!("{base_url}/v1/stream");
 
-    // 1. 缺失凭据：零网络请求直接报错
     let missing_err = expect_stream_err(
         open_echo_stream(
             &client,
             MemoryCredentials::empty().as_ref(),
             "k",
             &endpoint,
-            fast_retry(),
+            StreamTimeoutConfig::default(),
             CancelSource::new().token(),
         )
         .await,
@@ -633,7 +688,6 @@ async fn missing_credential_and_401_return_clear_redacted_errors_for_sk_and_cust
     assert!(matches!(missing_err, CoreError::Credential { .. }));
     assert_eq!(reqs.lock().unwrap().len(), 0);
 
-    // 2. sk-proj-... 与自定义无前缀密钥（标准及非标准 JSON）401 均不重试且全量脱敏
     for (creds, leaked) in [
         (MemoryCredentials::with_key("k", sk_secret), sk_secret),
         (
@@ -651,7 +705,7 @@ async fn missing_credential_and_401_return_clear_redacted_errors_for_sk_and_cust
                 creds.as_ref(),
                 if leaked == sk_secret { "k" } else { "gw" },
                 &endpoint,
-                fast_retry(),
+                StreamTimeoutConfig::default(),
                 CancelSource::new().token(),
             )
             .await,
@@ -660,7 +714,7 @@ async fn missing_credential_and_401_return_clear_redacted_errors_for_sk_and_cust
         assert!(matches!(
             err,
             CoreError::Provider {
-                retryable: false,
+                recovery: ProviderRecoveryAction::Fatal,
                 status_code: Some(401),
                 ..
             }
@@ -687,10 +741,7 @@ async fn http_context_overflow_including_wrapped_500_fails_immediately_without_r
             creds.as_ref(),
             "k",
             &format!("{base_url}/v1/stream"),
-            RetryConfig {
-                max_retries: 3,
-                ..fast_retry()
-            },
+            StreamTimeoutConfig::default(),
             CancelSource::new().token(),
         )
         .await,
@@ -701,7 +752,7 @@ async fn http_context_overflow_including_wrapped_500_fails_immediately_without_r
         err,
         CoreError::Provider {
             code: Some(ref c),
-            retryable: false,
+            recovery: ProviderRecoveryAction::ContextOverflow,
             status_code: Some(500),
             ..
         } if c == "context_length_exceeded"
@@ -725,7 +776,7 @@ async fn chunked_utf8_sse_frames_preserve_multibyte_chars_across_arbitrary_split
         creds.as_ref(),
         "k",
         &format!("{base_url}/v1/stream"),
-        fast_retry(),
+        StreamTimeoutConfig::default(),
         CancelSource::new().token(),
     )
     .await

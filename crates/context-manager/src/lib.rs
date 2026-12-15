@@ -13,9 +13,13 @@ mod estimate;
 mod pipeline;
 mod prune;
 
+use std::fmt;
+use std::sync::Arc;
+
 use agent_core::{
     BoxFuture, CancelToken, CompactionRecord, CompactionRequest, Context, ContextInput,
     ContextTelemetry, CoreError, ModelProvider, PostModelContextInput, PreparedContext,
+    RetrySleeper,
 };
 
 pub use config::{
@@ -42,16 +46,29 @@ pub use pipeline::{
 pub use prune::{COMPACT_TRUNCATION_NOTICE, TRUNCATION_NOTICE};
 
 /// 实现 `agent_core::Context` SPI 的四层渐进式上下文管理插件。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Default)]
 pub struct ContextManagerPlugin {
     config: ContextManagerConfig,
+    retry_sleeper: Option<Arc<dyn RetrySleeper>>,
+}
+
+impl fmt::Debug for ContextManagerPlugin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContextManagerPlugin")
+            .field("config", &self.config)
+            .field("has_retry_sleeper", &self.retry_sleeper.is_some())
+            .finish()
+    }
 }
 
 impl ContextManagerPlugin {
-    /// 使用指定上下文管理配置构造插件实例。
+    /// 使用指定上下文管理配置构造插件实例（默认空休眠，保持零异步运行时依赖）。
     #[must_use]
     pub const fn new(config: ContextManagerConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            retry_sleeper: None,
+        }
     }
 
     /// 仅自定义底层预算配置、其余四层参数沿用默认值构造插件实例。
@@ -62,7 +79,15 @@ impl ContextManagerPlugin {
                 budget,
                 ..ContextManagerConfig::default()
             },
+            retry_sleeper: None,
         }
+    }
+
+    /// 注入摘要路径轻量重试使用的异步休眠实现（生产环境由 `RuntimeOrchestrator` 注入 `TokioRetrySleeper`）。
+    #[must_use]
+    pub fn with_retry_sleeper(mut self, sleeper: Arc<dyn RetrySleeper>) -> Self {
+        self.retry_sleeper = Some(sleeper);
+        self
     }
 
     /// 返回当前生效的上下文管理配置引用。
@@ -103,6 +128,7 @@ impl Context for ContextManagerPlugin {
             req,
             provider,
             cancel,
+            self.retry_sleeper.as_deref(),
         ))
     }
 

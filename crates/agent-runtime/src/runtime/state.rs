@@ -7,13 +7,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use agent_core::{
-    CancelSource, Context, CredentialStore, Hook, ModelProvider, Storage, Tool, now_unix_ms,
-    read_unpoisoned, write_unpoisoned,
+    BoxFuture, CancelSource, Context, CredentialStore, Hook, ModelProvider, RetrySleeper, Storage,
+    Tool, now_unix_ms, read_unpoisoned, write_unpoisoned,
 };
 use context_manager::ContextManagerPlugin;
 use provider_anthropic::AnthropicProvider;
+use provider_common::ResettableHttpClient;
 use provider_openai_chat::OpenAiChatProvider;
 use provider_openai_responses::OpenAiResponsesProvider;
 
@@ -292,28 +294,69 @@ impl RuntimeApprovalState {
     }
 }
 
-/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、钩子与共享 HTTP 客户端。
+/// 基于 `tokio::time::sleep` 的退避休眠实现，注入主循环 `AgentRuntime` 与 `ContextManagerPlugin`。
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct TokioRetrySleeper;
+
+impl RetrySleeper for TokioRetrySleeper {
+    fn sleep(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+        })
+    }
+}
+
+/// 运行编排与外部客户端域：托管凭据存储、上下文预算插件、附加工具、钩子与可重置共享 HTTP 客户端。
 pub(super) struct RuntimeOrchestrator {
     credentials: Arc<dyn CredentialStore>,
     context: Arc<dyn Context>,
     tools: Vec<Arc<dyn Tool>>,
     hooks: Vec<Arc<dyn Hook>>,
-    http_client: reqwest::Client,
+    http_client: ResettableHttpClient,
+    retry_sleeper: Arc<dyn RetrySleeper>,
+    custom_context: bool,
 }
 
 impl RuntimeOrchestrator {
-    pub(super) fn new(credentials: Arc<dyn CredentialStore>, http_client: reqwest::Client) -> Self {
+    pub(super) fn new(
+        credentials: Arc<dyn CredentialStore>,
+        http_client: ResettableHttpClient,
+    ) -> Self {
+        let retry_sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
         Self {
             credentials,
-            context: Arc::new(ContextManagerPlugin::default()),
+            context: Arc::new(
+                ContextManagerPlugin::default().with_retry_sleeper(Arc::clone(&retry_sleeper)),
+            ),
             tools: Vec::new(),
             hooks: Vec::new(),
             http_client,
+            retry_sleeper,
+            custom_context: false,
         }
     }
 
     pub(super) fn set_context(&mut self, context: Arc<dyn Context>) {
         self.context = context;
+        self.custom_context = true;
+    }
+
+    pub(super) fn set_retry_sleeper(&mut self, sleeper: Arc<dyn RetrySleeper>) {
+        self.retry_sleeper = Arc::clone(&sleeper);
+        if !self.custom_context {
+            self.context = Arc::new(ContextManagerPlugin::default().with_retry_sleeper(sleeper));
+        }
+    }
+
+    pub(super) fn retry_sleeper(&self) -> &Arc<dyn RetrySleeper> {
+        &self.retry_sleeper
+    }
+
+    #[cfg(test)]
+    pub(super) fn http_client(&self) -> &ResettableHttpClient {
+        &self.http_client
     }
 
     pub(super) fn set_tools(&mut self, tools: Vec<Arc<dyn Tool>>) {
@@ -356,7 +399,7 @@ impl RuntimeOrchestrator {
                     credential_key,
                 )
                 .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
-                Ok(Arc::new(AnthropicProvider::with_client(
+                Ok(Arc::new(AnthropicProvider::with_resettable_client(
                     config,
                     credentials,
                     self.http_client.clone(),
@@ -369,7 +412,7 @@ impl RuntimeOrchestrator {
                     credential_key,
                 )
                 .ok_or_else(|| IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配"))?;
-                Ok(Arc::new(OpenAiChatProvider::with_client(
+                Ok(Arc::new(OpenAiChatProvider::with_resettable_client(
                     config,
                     credentials,
                     self.http_client.clone(),
@@ -384,7 +427,7 @@ impl RuntimeOrchestrator {
                 .ok_or_else(|| {
                     IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
                 })?;
-                Ok(Arc::new(OpenAiResponsesProvider::with_client(
+                Ok(Arc::new(OpenAiResponsesProvider::with_resettable_client(
                     config,
                     credentials,
                     self.http_client.clone(),
@@ -405,8 +448,11 @@ impl RuntimeOrchestrator {
             ProtocolKindDto::AnthropicMessages => {
                 let config = provider_builders::to_anthropic_config(resolved, None, credential_key)
                     .ok_or_else(|| IpcError::internal_error("解析协议与 Anthropic 适配器不匹配"))?;
-                let provider =
-                    AnthropicProvider::with_client(config, credentials, self.http_client.clone());
+                let provider = AnthropicProvider::with_resettable_client(
+                    config,
+                    credentials,
+                    self.http_client.clone(),
+                );
                 provider
                     .list_models(cancel.token())
                     .await
@@ -418,8 +464,11 @@ impl RuntimeOrchestrator {
                         .ok_or_else(|| {
                             IpcError::internal_error("解析协议与 OpenAI Chat 适配器不匹配")
                         })?;
-                let provider =
-                    OpenAiChatProvider::with_client(config, credentials, self.http_client.clone());
+                let provider = OpenAiChatProvider::with_resettable_client(
+                    config,
+                    credentials,
+                    self.http_client.clone(),
+                );
                 provider
                     .list_models(cancel.token())
                     .await
@@ -431,7 +480,7 @@ impl RuntimeOrchestrator {
                         .ok_or_else(|| {
                         IpcError::internal_error("解析协议与 OpenAI Responses 适配器不匹配")
                     })?;
-                let provider = OpenAiResponsesProvider::with_client(
+                let provider = OpenAiResponsesProvider::with_resettable_client(
                     config,
                     credentials,
                     self.http_client.clone(),

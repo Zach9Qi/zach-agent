@@ -18,13 +18,13 @@ use agent_core::{
     BeforeToolCall, BoxFuture, CancelSource, CancelToken, CapturedFileChange, ContentBlock,
     Context as ContextPlugin, ContextInput, CoreError, CredentialStore, FileSnapshotPreState,
     FileSnapshotRecord, Hook, ImageSource, Message, ModelProvider, ModelRequest, ModelResponse,
-    ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, RememberOption, RememberPayload, RememberScope, Role,
-    RunOutcome, RunResult, SecretString, SessionRecord, ShellKind, StopReason, Storage,
-    StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt, TokenUsage, Tool,
-    ToolCallContext, ToolCapability, ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput,
-    ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
-    TurnOutcomeRecord, decode_base64_strict, encode_base64, is_valid_sha256_hex,
+    ModelStreamEvent, PartialUsage, PathAccessKind, PreparedContext, ProtocolKind,
+    ProviderRecoveryAction, ReasoningConfig, ReasoningEffort, ReasoningOpaque, RememberOption,
+    RememberPayload, RememberScope, Role, RunOutcome, RunResult, SecretString, SessionRecord,
+    ShellKind, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind, SystemPrompt,
+    TokenUsage, Tool, ToolCallContext, ToolCapability, ToolDefinition, ToolHookDecision,
+    ToolImageRef, ToolOutput, ToolResultContent, TraceEntry, TraceStepStatus, TraceToolRecord,
+    TraceToolStatus, TurnOutcomeRecord, decode_base64_strict, encode_base64, is_valid_sha256_hex,
     message_contains_inline_base64, tool_output_contains_inline_base64,
     validate_no_inline_base64_messages, validate_no_inline_base64_traces,
     validate_optional_preset_id,
@@ -762,6 +762,7 @@ fn ir_roundtrip_covers_trace_entries_strict_schema_and_approval_decisions() {
         context_compaction_id: Some("cmp_1".into()),
         context_fingerprint: Some("0123456789abcdef0123456789abcdef".into()),
         cost_micro_usd: Some(420),
+        attempts: Vec::new(),
         created_at_ms: 1_700_000_000_500,
     };
     assert_json_roundtrip(&trace);
@@ -1435,6 +1436,7 @@ fn spi_storage_dyn_contract_covers_crud_rename_and_workspace_updates() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -1560,6 +1562,7 @@ fn spi_storage_dyn_contract_covers_turn_outcomes_cascade_delete_and_noop() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: 4,
     };
     block_on_with_timeout(
@@ -1652,6 +1655,7 @@ fn spi_storage_default_cost_aggregation_covers_none_zero_and_compactions() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: cost,
+        attempts: Vec::new(),
         created_at_ms: 2,
     };
     for sid in ["s-none", "s-free", "s-mixed"] {
@@ -1783,7 +1787,8 @@ fn spi_credential_store_and_core_error_display_contracts_hold() {
             CoreError::Provider {
                 code: Some("rate_limit_error".into()),
                 message: "too many requests".into(),
-                retryable: true,
+                recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
+                retry_after_ms: Some(5_000),
                 status_code: Some(429),
             },
             "模型提供方错误 (HTTP 429) [rate_limit_error]: too many requests",
@@ -1792,7 +1797,8 @@ fn spi_credential_store_and_core_error_display_contracts_hold() {
             CoreError::Provider {
                 code: None,
                 message: "stream truncated".into(),
-                retryable: true,
+                recovery: ProviderRecoveryAction::TransientTransport,
+                retry_after_ms: None,
                 status_code: None,
             },
             "模型提供方错误: stream truncated",
@@ -1870,7 +1876,8 @@ fn context_window_override_budget_formula_and_overflow_error_check() {
         CoreError::Provider {
             code: Some("context_length_exceeded".into()),
             message: "prompt is too long".into(),
-            retryable: false,
+            recovery: ProviderRecoveryAction::ContextOverflow,
+            retry_after_ms: None,
             status_code: Some(400),
         }
         .is_context_window_exceeded()
@@ -1879,7 +1886,8 @@ fn context_window_override_budget_formula_and_overflow_error_check() {
         CoreError::Provider {
             code: Some(" MODEL_CONTEXT_WINDOW_EXCEEDED ".into()),
             message: "exceeded".into(),
-            retryable: false,
+            recovery: ProviderRecoveryAction::ContextOverflow,
+            retry_after_ms: None,
             status_code: None,
         }
         .is_context_window_exceeded()
@@ -1888,13 +1896,15 @@ fn context_window_override_budget_formula_and_overflow_error_check() {
         CoreError::Provider {
             code: Some("invalid_request_error".into()),
             message: "context_length_exceeded".into(),
-            retryable: false,
+            recovery: ProviderRecoveryAction::Fatal,
+            retry_after_ms: None,
             status_code: Some(400),
         },
         CoreError::Provider {
             code: None,
             message: "timeout".into(),
-            retryable: true,
+            recovery: ProviderRecoveryAction::TransientTransport,
+            retry_after_ms: None,
             status_code: Some(504),
         },
         CoreError::Context {
@@ -2939,6 +2949,7 @@ fn decode_base64_strict_and_inline_base64_guards_work() {
         context_compaction_id: None,
         context_fingerprint: None,
         cost_micro_usd: None,
+        attempts: Vec::new(),
         created_at_ms: 3,
     };
     assert!(matches!(
