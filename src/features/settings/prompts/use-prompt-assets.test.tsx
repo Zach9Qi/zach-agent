@@ -93,10 +93,11 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
       writePromise = result.current.updateSettings({
         defaultPresetId: "code-assistant",
         externalInstructionsEnabled: false,
-        extendedPromptCacheTtl: false,
+        extendedPromptCacheTtl: true,
       });
     });
     expect(result.current.snapshot?.settings.externalInstructionsEnabled).toBe(false);
+    expect(result.current.snapshot?.settings.extendedPromptCacheTtl).toBe(true);
 
     await act(async () => {
       reloadFail.reject({ code: "IO_ERROR", message: "快照读取失败", retryable: true });
@@ -110,6 +111,7 @@ describe("usePromptAssets 读写队列与序号解耦并发测试", () => {
     });
 
     expect(result.current.snapshot?.settings.externalInstructionsEnabled).toBe(true);
+    expect(result.current.snapshot?.settings.extendedPromptCacheTtl).toBe(false);
     expect(result.current.errors.settings?.message).toBe("写盘失败");
   });
 

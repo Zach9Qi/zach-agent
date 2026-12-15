@@ -22,6 +22,7 @@ import type { AppInfo } from "../src/types/ipc-app-info";
 import type {
   ChatMessageDto,
   ChatStreamEnvelope,
+  ContextStatusDto,
   PickedImageFilesDto,
   RewindPreviewDto,
   RunFinishedOutcome,
@@ -29,7 +30,11 @@ import type {
 } from "../src/types/ipc-chat";
 import type { IpcError, Platform } from "../src/types/ipc-common";
 import type { SecurityPolicyDto } from "../src/types/ipc-policy";
-import type { ListPresetsResultDto, PromptAssetsSnapshotDto } from "../src/types/ipc-prompts";
+import type {
+  EffectivePromptPreviewDto,
+  ListPresetsResultDto,
+  PromptAssetsSnapshotDto,
+} from "../src/types/ipc-prompts";
 import type { ProviderPresetDto, RuntimeStatusDto } from "../src/types/ipc-provider";
 import type {
   TerminalSessionDto,
@@ -59,6 +64,7 @@ export interface TauriMockHandlers {
   securityPolicy?: Partial<SecurityPolicyDto>;
   presets?: ListPresetsResultDto;
   promptAssets?: Partial<PromptAssetsSnapshotDto>;
+  effectivePromptPreview?: EffectivePromptPreviewDto;
   syncModelsResponse?: string[] | IpcError;
   refreshModelsResponse?: string[] | IpcError;
   refreshModelsResponses?: MockRefreshModelsOutcome[];
@@ -66,6 +72,7 @@ export interface TauriMockHandlers {
   testModelResponses?: MockTestModelOutcome[];
   initialSessions?: SessionSummaryDto[];
   initialMessages?: Record<string, ChatMessageDto[]>;
+  initialContextStatus?: Record<string, ContextStatusDto>;
   initialTerminals?: TerminalSessionDto[];
   initialTerminalReplay?: Record<string, string>;
   terminalCreateError?: IpcError;

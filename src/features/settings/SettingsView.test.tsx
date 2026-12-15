@@ -369,7 +369,7 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     expect(screen.getByRole("button", { name: "进入指令与技能分类" })).toBeVisible();
     expect(screen.queryByRole("radiogroup", { name: "指令与技能视图" })).toBeNull();
     expect(screen.getByText("Rust 错误规范")).toBeVisible();
-    expect(screen.queryByText("默认预设与外置指令")).toBeNull();
+    expect(screen.queryByText("全局设置")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
     expect(searchInput).toHaveValue("");
@@ -387,10 +387,14 @@ describe("SettingsView 导航、搜索、通用配置与懒挂载", () => {
     expect(screen.getByRole("radio", { name: "快捷模板" })).toHaveAttribute("aria-checked", "true");
 
     await pasteInto(user, searchInput, "架构顾问");
-    expect(screen.getByText("默认预设与外置指令")).toBeVisible();
+    expect(screen.getByText("全局设置")).toBeVisible();
     expect(screen.queryByText("Rust 错误规范")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "进入指令与技能分类" }));
     expect(screen.getByRole("radio", { name: "预设与画像" })).toHaveAttribute("aria-checked", "true");
+
+    await pasteInto(user, searchInput, "延长缓存保留");
+    expect(screen.getByRole("switch", { name: "延长缓存保留" })).toBeVisible();
+    expect(screen.queryByText("Rust 错误规范")).toBeNull();
   });
 });

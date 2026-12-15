@@ -111,7 +111,16 @@ function makePreviewDto(override?: Partial<EffectivePromptPreviewDto>): Effectiv
 describe("ContextStatusPopover 与 EffectivePromptDialog 按需检视生效提示词", () => {
   it("仅在点击弹窗入口后才调用 loadPromptPreview，并严格区分 sessionId 与草稿参数", async () => {
     const user = userEvent.setup({ delay: null });
-    const generalPreview = makePreviewDto({ diagnostics: [] });
+    const generalPreview = makePreviewDto({
+      workspaceTrusted: false,
+      diagnostics: [],
+      breakdown: {
+        ...makePreviewDto().breakdown,
+        workspaceRulesTokens: 0,
+        workspaceContextTokens: 0,
+        totalTokens: 1_550,
+      },
+    });
     delete generalPreview.requestedPresetId;
     delete generalPreview.effectivePreset;
     const loadPromptPreview = vi
@@ -149,7 +158,7 @@ describe("ContextStatusPopover 与 EffectivePromptDialog 按需检视生效提�
     expect(loadPromptPreview).toHaveBeenCalledTimes(1);
     expect(loadPromptPreview).toHaveBeenCalledWith({ sessionId: "sess-persisted" });
 
-    // 验证概览、按层 Token、来源清单与截断标示、三段折叠与复制、诊断展示
+    // 验证概览、按层 Token（含 L2 工作区上下文）、来源清单与截断标示、双段不可变前缀折叠/复制、轮次运行时上下文及诊断展示
     const overview = within(promptDialog).getByLabelText("提示词编译概览");
     expect(within(overview).getByText("编程助手")).toBeInTheDocument();
     expect(within(overview).getByText(/C:\/repo\/zach-agent（已信任 · 已启用外置指令）/)).toBeInTheDocument();
@@ -157,23 +166,48 @@ describe("ContextStatusPopover 与 EffectivePromptDialog 按需检视生效提�
     expect(within(overview).getByText("3 项")).toBeInTheDocument();
     expect(within(overview).getByText("合计 1,715 tokens")).toBeInTheDocument();
     expect(within(overview).getByText("950")).toBeInTheDocument();
+    const wsContextLabel = within(overview).getByText("L2 工作区上下文");
+    expect(wsContextLabel.parentElement).toHaveTextContent("45");
 
     const sources = within(promptDialog).getByLabelText("来源文件清单");
     expect(within(sources).getByText("AGENTS.md")).toBeInTheDocument();
     expect(within(sources).getByText(/已截断（原 4\.0 KiB）/)).toBeInTheDocument();
 
-    const staticToggle = within(promptDialog).getByRole("button", { name: /^L0 静态段/ });
+    const segmentsSection = within(promptDialog).getByLabelText("双段不可变系统前缀");
+    const staticToggle = within(segmentsSection).getByRole("button", { name: /^L0 静态内核/ });
     expect(staticToggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(promptDialog).getByText("L0 平台通用内核正文")).toBeInTheDocument();
+    expect(within(segmentsSection).getByText("L0 平台通用内核正文")).toBeInTheDocument();
 
-    const sessionToggle = within(promptDialog).getByRole("button", { name: /^L1\+L2 会话段/ });
+    const sessionToggle = within(segmentsSection).getByRole("button", { name: /^L1\+L2 会话前缀/ });
     expect(sessionToggle).toHaveAttribute("aria-expanded", "false");
     await user.click(sessionToggle);
     expect(sessionToggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(promptDialog).getByText("L1 角色预设 + L2 工作区规则正文")).toBeInTheDocument();
+    expect(within(segmentsSection).getByText("L1 角色预设 + L2 工作区规则正文")).toBeInTheDocument();
 
-    await user.click(within(promptDialog).getByRole("button", { name: "复制L0 静态段" }));
-    expect(await within(promptDialog).findByRole("button", { name: "已复制L0 静态段" })).toBeInTheDocument();
+    await user.click(within(segmentsSection).getByRole("button", { name: "复制L0 静态内核" }));
+    expect(await within(segmentsSection).findByRole("button", { name: "已复制L0 静态内核" })).toBeInTheDocument();
+
+    const turnContextSection = within(promptDialog).getByLabelText("轮次运行时上下文预览");
+    expect(
+      within(turnContextSection).getByText(
+        "不进入 System Prompt，仅在变化时随用户消息增量注入，不破坏前缀缓存。",
+      ),
+    ).toBeInTheDocument();
+    const turnContextToggle = within(turnContextSection).getByRole("button", {
+      name: /^轮次运行时上下文/,
+    });
+    expect(turnContextToggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(turnContextSection).getByText(/Approval Mode: auto_edit/)).toBeVisible();
+    await user.click(
+      within(turnContextSection).getByRole("button", { name: "复制轮次运行时上下文" }),
+    );
+    expect(
+      await within(turnContextSection).findByRole("button", { name: "已复制轮次运行时上下文" }),
+    ).toBeInTheDocument();
+    await user.click(turnContextToggle);
+    expect(turnContextToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(turnContextToggle);
+    expect(turnContextToggle).toHaveAttribute("aria-expanded", "true");
 
     const diagnosticsSection = within(promptDialog).getByLabelText("提示词诊断");
     expect(within(diagnosticsSection).getByText("工作区规则文件超出上限，已保留前 2.0 KiB。")).toBeInTheDocument();
@@ -208,6 +242,8 @@ describe("ContextStatusPopover 与 EffectivePromptDialog 按需检视生效提�
       approvalMode: "read_only",
     });
     expect(within(draftDialog).getByText("通用（L0 内核）")).toBeInTheDocument();
+    expect(within(draftDialog).getByText(/未信任，未加载 L2 规则/)).toBeInTheDocument();
+    expect(within(draftDialog).queryByText("L2 工作区上下文")).toBeNull();
     expect(within(draftDialog).queryByLabelText("提示词诊断")).toBeNull();
   });
 

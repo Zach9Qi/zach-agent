@@ -188,7 +188,7 @@ export function handleGetEffectivePromptPreview(
     ...(preset ? { effectivePreset: cloneDto(preset) } : {}),
     ...(workspaceRoot !== undefined ? { workspaceRoot } : {}),
     workspaceTrusted,
-    externalInstructionsEnabled: true,
+    externalInstructionsEnabled: ctx.promptAssets.settings.externalInstructionsEnabled,
     approvalMode,
     localDate: "2026-12-14",
     effectiveTools: [],
