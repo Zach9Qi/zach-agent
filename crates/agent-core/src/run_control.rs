@@ -22,21 +22,26 @@ struct SkipWaitState {
 
 impl SkipWaitState {
     fn insert_waiter(&mut self, generation: u64, waker: Waker) -> usize {
-        if let Some(idx) = self.free_slots.pop()
-            && let Some(slot) = self.waiters.get_mut(idx)
-        {
-            *slot = Some((generation, waker));
-            return idx;
+        while let Some(idx) = self.free_slots.pop() {
+            if let Some(slot) = self.waiters.get_mut(idx)
+                && slot.is_none()
+            {
+                *slot = Some((generation, waker));
+                return idx;
+            }
         }
         let idx = self.waiters.len();
         self.waiters.push(Some((generation, waker)));
         idx
     }
 
-    fn remove_waiter(&mut self, idx: usize) {
+    fn remove_waiter(&mut self, idx: usize, generation: u64) {
         if let Some(slot) = self.waiters.get_mut(idx)
-            && slot.take().is_some()
+            && slot
+                .as_ref()
+                .is_some_and(|(entry_gen, _)| *entry_gen == generation)
         {
+            *slot = None;
             self.free_slots.push(idx);
         }
     }
@@ -197,7 +202,12 @@ impl RunControlToken {
             let mut guard = lock_unpoisoned(&shared.state);
             let generation = guard.next_generation.wrapping_add(1).max(1);
             guard.next_generation = generation;
-            guard.active_generation = Some(generation);
+            if let Some(prev) = guard.active_generation.replace(generation) {
+                guard.clear_waiters_for_generation(prev);
+            }
+            if guard.skipped_generation == Some(generation) {
+                guard.skipped_generation = None;
+            }
             (Arc::clone(shared), generation)
         });
         RetryWaitGuard { inner }
@@ -261,23 +271,30 @@ impl Future for SkipWaitFuture {
         let mut guard = lock_unpoisoned(&shared.state);
         if guard.skipped_generation == Some(*generation) {
             if let Some(idx) = this.slot.take() {
-                guard.remove_waiter(idx);
+                guard.remove_waiter(idx, *generation);
             }
             return Poll::Ready(());
         }
         if guard.active_generation != Some(*generation) {
+            if let Some(idx) = this.slot.take() {
+                guard.remove_waiter(idx, *generation);
+            }
             return Poll::Pending;
         }
         match this.slot {
             Some(idx) => {
-                if let Some(entry) = guard.waiters.get_mut(idx) {
-                    let needs_replace = entry.as_ref().is_none_or(|(entry_gen, existing)| {
-                        *entry_gen != *generation || !existing.will_wake(cx.waker())
-                    });
-                    if needs_replace {
-                        *entry = Some((*generation, cx.waker().clone()));
+                let updated_in_place = if let Some(Some((entry_gen, existing))) =
+                    guard.waiters.get_mut(idx)
+                    && *entry_gen == *generation
+                {
+                    if !existing.will_wake(cx.waker()) {
+                        *existing = cx.waker().clone();
                     }
+                    true
                 } else {
+                    false
+                };
+                if !updated_in_place {
                     this.slot = Some(guard.insert_waiter(*generation, cx.waker().clone()));
                 }
             }
@@ -294,9 +311,9 @@ impl Drop for SkipWaitFuture {
         let Some(idx) = self.slot.take() else {
             return;
         };
-        if let Some((shared, _)) = self.inner.as_ref() {
+        if let Some((shared, generation)) = self.inner.as_ref() {
             let mut guard = lock_unpoisoned(&shared.state);
-            guard.remove_waiter(idx);
+            guard.remove_waiter(idx, *generation);
         }
     }
 }

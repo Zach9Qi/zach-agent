@@ -201,3 +201,72 @@ fn next_jitter_u64() -> u64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{RetryPolicy, format_wait_duration};
+
+    #[test]
+    fn compute_backoff_ms_follows_exponential_growth_caps_and_jitter_bounds() {
+        // 1. jitter_percent = 0 时严格按 2^retry_index 倍增并封顶 max_wait_ms
+        let deterministic = RetryPolicy {
+            jitter_percent: 0,
+            ..RetryPolicy::default()
+        };
+        let seq: Vec<u64> = (0..=8)
+            .map(|idx| deterministic.compute_backoff_ms(idx))
+            .collect();
+        assert_eq!(
+            seq,
+            vec![
+                1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000
+            ]
+        );
+        assert_eq!(deterministic.compute_backoff_ms(100), 60_000);
+
+        // 2. 摘要默认策略最多 2 次重试（3 次尝试）、确定性退避封顶 15_000 ms
+        let summary_det = RetryPolicy {
+            jitter_percent: 0,
+            ..RetryPolicy::summary_default()
+        };
+        assert_eq!(summary_det.max_retries, 2);
+        assert_eq!(summary_det.max_attempts(), 3);
+        assert_eq!(summary_det.compute_backoff_ms(0), 1_000);
+        assert_eq!(summary_det.compute_backoff_ms(1), 2_000);
+        assert_eq!(summary_det.compute_backoff_ms(4), 15_000);
+
+        // 3. no_retry / base_delay_ms = 0 恒返回 0
+        assert_eq!(RetryPolicy::no_retry().compute_backoff_ms(0), 0);
+        assert_eq!(RetryPolicy::no_retry().compute_backoff_ms(3), 0);
+
+        // 4. 默认 ±25% 抖动严格落在理论区间内且绝不突破 max_wait_ms 封顶
+        let jittered = RetryPolicy::default();
+        for (retry_idx, min_ms, max_ms) in [
+            (0u32, 750u64, 1_250u64),
+            (1, 1_500, 2_500),
+            (2, 3_000, 5_000),
+            (3, 6_000, 10_000),
+            (6, 45_000, 60_000),
+        ] {
+            for _ in 0..32 {
+                let d = jittered.compute_backoff_ms(retry_idx);
+                assert!(
+                    (min_ms..=max_ms).contains(&d),
+                    "retry_index={retry_idx} 退避 {d}ms 超出预期区间 [{min_ms}, {max_ms}]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_wait_duration_handles_whole_and_sub_second_values() {
+        assert_eq!(format_wait_duration(0), "0 秒");
+        assert_eq!(format_wait_duration(1_000), "1 秒");
+        assert_eq!(format_wait_duration(60_000), "60 秒");
+        assert_eq!(format_wait_duration(90_000), "90 秒");
+        assert_eq!(format_wait_duration(500), "0.5 秒（500 ms）");
+        assert_eq!(format_wait_duration(60_001), "60.0 秒（60001 ms）");
+        assert_eq!(format_wait_duration(60_500), "60.5 秒（60500 ms）");
+        assert_eq!(format_wait_duration(61_250), "61.2 秒（61250 ms）");
+    }
+}

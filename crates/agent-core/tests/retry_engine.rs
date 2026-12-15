@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::task::{Context as TaskContext, Poll};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread;
 use std::time::Duration;
 
@@ -728,4 +728,134 @@ fn run_control_wakes_retry_wait_on_skip_and_cancel_with_generational_isolation()
         cancel_traces[0].attempts[0].status,
         TraceAttemptStatus::Failed
     );
+}
+
+struct CountingWaker {
+    wakes: AtomicUsize,
+}
+
+impl CountingWaker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            wakes: AtomicUsize::new(0),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.wakes.load(Ordering::SeqCst)
+    }
+}
+
+impl Wake for CountingWaker {
+    fn wake(self: Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn skip_wait_future_delayed_drop_across_generations_preserves_active_waker_and_free_slots() {
+    let control = RunControl::new();
+    let token = control.token();
+
+    // 1. 第 1 代注册 f1 占槽位 0，随后先释放 guard1（归还槽位 0 到 free_slots），刻意延后 Drop f1。
+    let guard1 = token.begin_retry_wait();
+    let mut f1 = guard1.skipped();
+    let w1_counter = CountingWaker::new();
+    let w1 = Waker::from(Arc::clone(&w1_counter));
+    let mut cx1 = TaskContext::from_waker(&w1);
+    assert!(matches!(Pin::new(&mut f1).poll(&mut cx1), Poll::Pending));
+    drop(guard1);
+
+    // 2. 第 2 代复用槽位 0 注册 f2；期间再次 poll 陈旧的 f1 应保持 Pending 且不破坏 f2，随后 Drop f1。
+    let guard2 = token.begin_retry_wait();
+    let mut f2 = guard2.skipped();
+    let w2_counter = CountingWaker::new();
+    let w2 = Waker::from(Arc::clone(&w2_counter));
+    let mut cx2 = TaskContext::from_waker(&w2);
+    assert!(matches!(Pin::new(&mut f2).poll(&mut cx2), Poll::Pending));
+
+    // 先验证直接延后 Drop f1（不再次 poll）不会误删第 2 代在槽位 0 的 waker，也不会重复推入 free_slots。
+    drop(f1);
+
+    assert!(control.skip_retry_wait(), "第 2 代首次跳过必须返回 true");
+    assert_eq!(
+        w2_counter.count(),
+        1,
+        "延后 Drop 第 1 代 SkipWaitFuture 绝不能吞掉第 2 代的唤醒"
+    );
+    assert_eq!(w1_counter.count(), 0);
+    assert!(matches!(Pin::new(&mut f2).poll(&mut cx2), Poll::Ready(())));
+    drop(f2);
+    drop(guard2);
+
+    // 3. 验证 poll 陈旧代后清空槽位分支同样无跨代干扰。
+    let guard_old = token.begin_retry_wait();
+    let mut f_old = guard_old.skipped();
+    let w_old = Waker::from(CountingWaker::new());
+    let mut cx_old = TaskContext::from_waker(&w_old);
+    assert!(matches!(
+        Pin::new(&mut f_old).poll(&mut cx_old),
+        Poll::Pending
+    ));
+    drop(guard_old);
+
+    let guard_cur = token.begin_retry_wait();
+    let mut f_cur = guard_cur.skipped();
+    let w_cur_counter = CountingWaker::new();
+    let w_cur = Waker::from(Arc::clone(&w_cur_counter));
+    let mut cx_cur = TaskContext::from_waker(&w_cur);
+    assert!(matches!(
+        Pin::new(&mut f_cur).poll(&mut cx_cur),
+        Poll::Pending
+    ));
+    // 在新代活跃期间再次 poll 陈旧的 f_old：应返回 Pending 并清空自身陈旧槽位而不影响 f_cur。
+    assert!(matches!(
+        Pin::new(&mut f_old).poll(&mut cx_old),
+        Poll::Pending
+    ));
+    drop(f_old);
+    assert!(control.skip_retry_wait());
+    assert_eq!(w_cur_counter.count(), 1);
+    assert!(matches!(
+        Pin::new(&mut f_cur).poll(&mut cx_cur),
+        Poll::Ready(())
+    ));
+    drop(f_cur);
+    drop(guard_cur);
+
+    // 4. 验证 free_slots 未被重复压入同一槽位：第 3 代并存两个等待者时两者均须被唤醒（不互相覆盖）。
+    let guard3 = token.begin_retry_wait();
+    let mut f3a = guard3.skipped();
+    let mut f3b = guard3.skipped();
+    let w3a_counter = CountingWaker::new();
+    let w3b_counter = CountingWaker::new();
+    let w3a = Waker::from(Arc::clone(&w3a_counter));
+    let w3b = Waker::from(Arc::clone(&w3b_counter));
+    let mut cx3a = TaskContext::from_waker(&w3a);
+    let mut cx3b = TaskContext::from_waker(&w3b);
+    assert!(matches!(Pin::new(&mut f3a).poll(&mut cx3a), Poll::Pending));
+    assert!(matches!(Pin::new(&mut f3b).poll(&mut cx3b), Poll::Pending));
+
+    assert!(control.skip_retry_wait());
+    assert_eq!(
+        w3a_counter.count(),
+        1,
+        "free_slots 若出现重复索引会导致 f3b 覆写 f3a 槽位并丢失唤醒"
+    );
+    assert_eq!(w3b_counter.count(), 1);
+    assert!(matches!(
+        Pin::new(&mut f3a).poll(&mut cx3a),
+        Poll::Ready(())
+    ));
+    assert!(matches!(
+        Pin::new(&mut f3b).poll(&mut cx3b),
+        Poll::Ready(())
+    ));
+    drop(f3a);
+    drop(f3b);
+    drop(guard3);
 }
