@@ -18,7 +18,7 @@ task: T-166
 
 - 不改 `RunRegistry` 会话槽位、不实现 `resume_session` 与 `skip_retry_wait` Tauri 命令、不扩充 `ChatStreamEvent` DTO（留待 `T-167`）。
 - 不实现运行中 `Steer` / `Follow-up` 队列动作（留待 Phase 2），Phase 1 不允许写 `todo!()` / `unimplemented!()`。
-- 不修改前端 `src/` 与 TS 生成文件（`runtime-dto` 及 `memory_storage` 仅做与 `CoreError::Provider`、`AgentEvent`、`TraceEntry.attempts` 对齐的最小适配；`agent-runtime` 仅接入 `ResettableHttpClient` 与 `TokioRetrySleeper`，`context-manager` 仅接入摘要路径轻量重试与错误分类对齐）。
+- 不修改前端 `src/` 与 TS 生成文件（`runtime-dto` 及 `memory_storage` 仅做与 `CoreError::Provider`、`AgentEvent`、`TraceEntry.attempts` 对齐的最小适配；`agent-runtime` 仅接入 `ResettableHttpClient` 及向 `AgentRuntime` / `ContextManagerPlugin` 注入 `TokioRetrySleeper`；`context-manager` 仅接入摘要路径轻量重试与错误分类对齐）。
 
 ## 详细设计
 
@@ -34,7 +34,7 @@ task: T-166
 
 ### 3. `agent-core` 单层重试、`Attempt` 隔离与 `v15` 存储
 - `crates/agent-core/src/spi.rs`、`run_control.rs` 与 `crates/agent-runtime/src/runtime/turn_runner.rs`：新增 `RetrySleeper` SPI（`agent-core` 零 `tokio`/`reqwest` 依赖，在 `agent-runtime` 实现 `TokioRetrySleeper` 并于 `turn_runner.rs` 注入 `.with_retry_sleeper(...)`，使本 PR 独立合并后退避即真实异步可取消生效）；新增纯 `std` 的 `RunControl` / `RunControlToken` 控制句柄（支持 `cancel` 与分代 `skip_retry_wait` 唤醒，避免跳过信号跨重试轮次泄漏），在 `AgentRuntime` 提供 `run_turn_with_control`（`run_turn` / `run_turn_with_sink` 由 `CancelToken` 构造默认无跳过信号的 `RunControlToken` 委托执行，保证 `T-166` 与 `T-167` 零接口断层）。
-- `crates/agent-core/src/runtime/step.rs`、`retry.rs` 与 `crates/context-manager/src/pipeline/summarize.rs`：主步循环整合 `RetryPolicy`（默认 `max_retries = 4` 即最多 5 次尝试，指数退避基数 `1_000 ms` + jitter；优先读取 `retry_after_ms`，单次等待封顶 `60_000 ms`——若 `retry_after_ms > 60_000` 立即快速失败并在错误信息中附带剩余等待时长；禁止自动降级模型）。下一次网络重试前调用 `provider.reset_transport()`；退避等待可被 `skip_retry_wait` 或 `cancel` 唤醒。上下文摘要路径 `execute_cancellable_summary_call` 复用轻量重试（默认最多 `2` 次重试、单次封顶 `15_000 ms`、触发 `reset_transport()`，不发射主对话重试事件），防止关闭传输层重试后超窗压缩与 `/compact` 韧性退化。
+- `crates/agent-core/src/runtime/step.rs`、`retry.rs` 与 `crates/context-manager/src/{lib.rs, pipeline/summarize.rs}`：主步循环整合 `RetryPolicy`（默认 `max_retries = 4` 即最多 5 次尝试，指数退避基数 `1_000 ms` + jitter；优先读取 `retry_after_ms`，单次等待封顶 `60_000 ms`——若 `retry_after_ms > 60_000` 立即快速失败并在错误信息中附带剩余等待时长；禁止自动降级模型）。下一次网络重试前调用 `provider.reset_transport()`；退避等待可被 `skip_retry_wait` 或 `cancel` 唤醒。上下文摘要路径 `execute_cancellable_summary_call` 复用轻量重试（默认最多 `2` 次重试、单次封顶 `15_000 ms`、触发 `reset_transport()`，不发射主对话重试事件）：为 `ContextManagerPlugin` 新增 `with_retry_sleeper(Arc<dyn RetrySleeper>)`（默认空休眠供纯单测，保持 `context-manager` 零 `tokio` 依赖），并由 `RuntimeOrchestrator::new`（`crates/agent-runtime/src/runtime/state.rs`）注入 `TokioRetrySleeper`。
 - `crates/agent-core/src/records.rs`、`ir/events.rs` 与 `runtime/trace.rs`：新增 `TraceAttemptRecord`（`attempt_index`, `model`, `status`, `error_code`, `error_message`, `duration_ms`, `first_token_ms`, `had_partial_output`, `created_at_ms`）写入 `TraceEntry.attempts`；中途吐出部分文本/思考后断流时，隔离失败 `Attempt`（不写 `messages`、不调度工具）并广播 `AgentEvent::{StepAttemptFailed, StepRetryScheduled, StepRetryResolved}`。
 - `crates/storage-sqlite/src/schema.rs` 与 `traces.rs`：`CURRENT_SCHEMA_VERSION` 升至 `15`，`traces` 表增加 `attempts_json TEXT NOT NULL`（1.0 前直接改 DDL，不做旧库迁移）。
 

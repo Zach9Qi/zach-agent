@@ -15,8 +15,8 @@ updated: 2026-12-15
 |---|---|---|---|
 | T-165 | [PowerShell 专用词法器与按语法高危命令基线复核（D-006）](T-165-powershell-command-guard-lexer.md) | high | - |
 | T-166 | [精确错误恢复分类、分阶段超时、Attempt 隔离与单层重试引擎](T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - |
-| T-167 | [运行时 RunControl、通用检查点续跑 `resume_session` 与 IPC 契约](T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 |
-| T-168 | [桌面端重试等待、Attempt 折叠时间轴与恢复交互 UI](T-168-desktop-retry-attempts-and-resume-ui.md) | medium | T-167 |
+| T-167 | [无头运行时 RunControl、通用检查点续跑与流/投影 DTO 契约](T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 |
+| T-168 | [Tauri `resume_session` / `skip_retry_wait` 命令桥接与最小可运行桌面端闭环](T-168-desktop-retry-attempts-and-resume-ui.md) | high | T-167 |
 
 ## 已归档索引
 - [M1（含工程骨架与设计系统，T-001～T-034，共 33 项）](archive-M1.md)

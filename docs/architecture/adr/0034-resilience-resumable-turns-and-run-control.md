@@ -28,7 +28,7 @@ updated: 2026-12-15
 
 ### 2. 传输原子化、分阶段超时与连接重建
 
-1. 流式 POST 请求关闭 `provider-common` 内部静默重试（`max_retries = 0`，停用流式路径的多层重试），仅保留 `list_models` 非流式 GET 自己的短重试（`RetryConfig`）。绕过主步循环直接调用 `provider.stream()` 的上下文摘要路径（`crates/context-manager/src/pipeline/summarize.rs`）显式复用轻量化重试策略（默认最多 `2` 次重试、单次等待封顶 `15_000 ms`、重连前调用 `provider.reset_transport()`，不发射主对话重试流事件），避免关闭传输层重试后自动超窗恢复压缩与手动 `/compact` 出现韧性退化。
+1. 流式 POST 请求关闭 `provider-common` 内部静默重试（`max_retries = 0`，停用流式路径的多层重试），仅保留 `list_models` 非流式 GET 自己的短重试（`RetryConfig`）。绕过主步循环直接调用 `provider.stream()` 的上下文摘要路径（`crates/context-manager/src/pipeline/summarize.rs`）显式复用轻量化重试策略（默认最多 `2` 次重试、单次等待封顶 `15_000 ms`、重连前调用 `provider.reset_transport()`，不发射主对话重试流事件），通过 `ContextManagerPlugin::with_retry_sleeper(...)` 复用 `agent-core::spi::RetrySleeper`（由 `RuntimeOrchestrator::new` 注入 `TokioRetrySleeper`，保持 `context-manager` 零 `tokio` 依赖），避免关闭传输层重试后自动超窗恢复压缩与手动 `/compact` 出现韧性退化。
 2. `provider-common/src/http.rs` 与 `sse.rs` 补齐三阶段 `StreamTimeoutConfig`：建连 + 响应头超时（默认 `30_000 ms`）、首事件 TTFB 超时（默认 `120_000 ms`）、SSE 事件间空闲超时 `stream_idle_timeout`（默认 `180_000 ms`，超时错误码 `stream_idle_timeout`，归类 `TransientTransport`）。
 3. `provider-common/src/client.rs` 封装 `ResettableHttpClient`（生产路径按工厂重建客户端以避开僵死 HTTP/2 连接池；单测路径提供 `from_fixed_client` 保持注入自定义或 `no_proxy` `reqwest::Client` 的行为不被覆盖）。`agent-core::spi::ModelProvider` 新增默认空实现 `fn reset_transport(&self) {}`，三个流式 provider 新增 `with_resettable_client`（保留 `with_client` 包装 `from_fixed_client`）并覆写 `reset_transport()`；`agent-runtime` 的 `RuntimeOrchestrator` 改持 `ResettableHttpClient`，其中 `ChatRuntime::new` 使用工厂重建模式，`ChatRuntime::with_components` 使用 `from_fixed_client` 保护测试与 `e2e_harness` 的无代理客户端。
 
@@ -71,9 +71,9 @@ StepRetryResolved {
 2. 覆盖四类可续跑状态：LLM 异常失败、用户取消、达到 `max_steps` 上限、App 崩溃重启后的未竟会话。`SessionDetailDto` 新增 `resumable: bool`，由 `session_projection` 与 `resume_session` 共享单一纯函数判定：无活跃独占槽位、持久化消息存在末条 `Role::User`（记其序号 `last_user_seq`）、末条持久化消息角色为 `Role::User | Role::Tool`，且**按 `turn_seq == last_user_seq` 匹配的有效终态**（沿用 `effective_turn_outcome` 口径）不存在或为 `Failed | Cancelled | MaxStepsExceeded`（即非 `Completed`；既可恢复前轮 `Completed` 后末轮落盘 `User` 即崩溃的场景，也正确拦截 `MaxTokens` 补写 `[Assistant, Tool]` 后已 `Completed` 的轮次）。每次续跑按会话当前最新配置重建 provider，支持用户先在 UI 切换模型或供应商后再点击「重试 / 继续」接力。
 3. `TurnRequest` 新增 `resume_turn: bool` 与 `initial_step_index: u32`：`resume_session` 复用末条 `Role::User` 的 `last_user_seq`（置 `pre_persisted_user_seq = Some(last_user_seq)`，历史附件直接走常规水化）。`agent-core/src/runtime/init.rs` **维持向 `self.hooks` 派发 `AgentEvent::UserMessagePersisted`**（保证 `TurnFileSnapshotHook` 等 Hook 正常锁定 `turn_seq` 锚点，续跑写文件不报内部错）；仅在 `agent-runtime/src/runtime/turn_runner/background.rs` 当 `resume_turn == true` 时过滤不向前端推送 `ChatStreamEvent::UserMessageCommitted`。`initial_step_index` 取当前 `turn_seq` 已落盘 `traces` 的 `max(step_index) + 1`（无 trace 时为 `0`），彻底避免 Path 2 超窗无 `Assistant` 消息步后的步号碰撞；本轮 `steps_completed` 从 `0` 起算，确保 `MaxStepsExceeded` 后续跑拥有新一轮 `max_steps` 预算。`session_projection.rs` **完整保留同 `turn_seq` 下较早 `run_id` 的失败/取消 trace**（沿用 ADR-0017 与既有 `step_alignment.rs` 契约），确保不产生重复用户气泡、前次失败的 `attempts` 审计与 `cost_summary` / `usage` 口径 100% 一致（前端 `StepTimeline` 按展示位序 `displayIndex` 编号）。
 
-### 5. 桌面端垂直切片 UI（T-168）
+### 5. 桌面端垂直切片与纯 UI 视觉演进
 
-遵循 `docs/design/tokens.md` 与 `docs/design/anti-patterns.md`：退避等待态在步骤内展示原因、尝试次数与倒计时 +「立即重试」「停止」按钮；中途断流重试时清空主正文未定稿残字并将失败 `Attempt` 折叠收入步骤时间轴详情；终态失败/取消/步数上限/重启未竟提供「重试 / 继续」（瞬态/限流类附可切换模型提示；鉴权/计费类仅提供「前往设置」）。
+遵循 `docs/design/tokens.md` 与 `docs/design/anti-patterns.md`：先由 `T-168` 随 Tauri 命令暴露交付最小可运行端到端闭环（步骤等待态「立即重试」「停止」、中途断流清残字、四类终态/重启未竟「重试 / 继续」及鉴权/计费仅「前往设置」，真实消费全部新增 IPC 与 DTO，零死导出）；随后由独立 `medium` 纯 UI PR 补齐倒计时与失败 `Attempt` 折叠明细展示及双模式视觉打磨。
 
 ### 6. 统一 `RunControl` 与 Phase 2 Steer / Follow-up 契约（定型留 Phase 2 展开）
 
