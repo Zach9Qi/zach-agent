@@ -1,19 +1,20 @@
 //! 模型请求准备、流式响应消费与终步收口。
 
+use crate::accumulator::ResponseAccumulator;
 use crate::cancel::CancelToken;
 use crate::compaction::{CompactionTriggerKind, compute_context_fingerprint};
 use crate::error::CoreError;
 use crate::ir::{
-    AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, Role, RunResult, SystemPrompt,
-    ToolDefinition, ToolResultContent,
+    AgentEvent, ContentBlock, Message, ModelRequest, ModelResponse, ModelStreamEvent, Role,
+    RunResult, SystemPrompt, ToolDefinition, ToolResultContent,
 };
 use crate::spi::{ContextInput, PostModelContextInput, PreparedContext};
 
 use super::AgentRuntime;
 use super::TurnRequest;
 use super::compaction::TurnCompactionOutcome;
-use super::defaults::make_stored_batch;
-use super::futures::race_cancel;
+use super::defaults::{add_token_usage, make_stored_batch};
+use super::futures::{NextStreamEvent, race_cancel};
 pub(super) use super::state::{StepFlow, TurnState, emit_event};
 use super::tool_dispatch::ToolUseSpec;
 use super::trace::StepTrace;
@@ -250,6 +251,156 @@ impl AgentRuntime {
             )
             .await;
         }
+    }
+
+    /// 发起模型流式调用并在未发出实质块输出前捕获可恢复超窗错误；其余路径完成事件累加或中止收口。
+    pub(super) async fn stream_model_response_or_overflow<F>(
+        &self,
+        model_request: ModelRequest,
+        state: &mut TurnState,
+        step: &mut StepTrace,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> StreamOutcome
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        step.begin_model_call();
+        let mut stream =
+            match race_cancel(cancel, self.provider.stream(model_request, cancel.clone())).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    step.finish_model_call();
+                    return self
+                        .classify_stream_error(err, false, state, step, cancel, event_sink)
+                        .await;
+                }
+            };
+
+        let mut acc = ResponseAccumulator::new();
+        let mut emitted_block_output = false;
+        loop {
+            match race_cancel(
+                cancel,
+                NextStreamEvent {
+                    stream: &mut stream,
+                },
+            )
+            .await
+            {
+                Ok(Some(event)) => {
+                    if let Err(err) = acc.push(&event) {
+                        step.finish_model_call();
+                        return self
+                            .classify_stream_error(
+                                err,
+                                emitted_block_output,
+                                state,
+                                step,
+                                cancel,
+                                event_sink,
+                            )
+                            .await;
+                    }
+                    if matches!(
+                        event,
+                        ModelStreamEvent::BlockStart { .. } | ModelStreamEvent::BlockDelta { .. }
+                    ) {
+                        emitted_block_output = true;
+                    }
+                    step.observe_stream_event(&event);
+                    emit_event(
+                        &self.hooks,
+                        event_sink,
+                        AgentEvent::ModelStream {
+                            session_id: state.session_id.clone(),
+                            step_index: step.step_index,
+                            event,
+                        },
+                    )
+                    .await;
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    step.finish_model_call();
+                    return self
+                        .classify_stream_error(
+                            err,
+                            emitted_block_output,
+                            state,
+                            step,
+                            cancel,
+                            event_sink,
+                        )
+                        .await;
+                }
+            }
+        }
+
+        let response = match acc.finish() {
+            Ok(response) => response,
+            Err(err) => {
+                step.finish_model_call();
+                return self
+                    .classify_stream_error(
+                        err,
+                        emitted_block_output,
+                        state,
+                        step,
+                        cancel,
+                        event_sink,
+                    )
+                    .await;
+            }
+        };
+
+        let model_duration_ms = step.finish_model_call();
+        state.total_usage = add_token_usage(state.total_usage, response.usage);
+        step.observe_response(&response);
+        let cost_micro_usd = self.cost_calculator.as_deref().and_then(|calc| {
+            calc.calculate_cost_micro_usd(
+                step.request_model(),
+                step.model.as_deref(),
+                &response.usage,
+            )
+        });
+        step.observe_cost(cost_micro_usd);
+        emit_event(
+            &self.hooks,
+            event_sink,
+            AgentEvent::ModelCompleted {
+                session_id: state.session_id.clone(),
+                step_index: step.step_index,
+                response: response.clone(),
+                model: step.model.clone(),
+                first_token_ms: step.first_token_ms,
+                model_duration_ms,
+                cost_micro_usd,
+            },
+        )
+        .await;
+        StreamOutcome::Completed(response)
+    }
+
+    async fn classify_stream_error<F>(
+        &self,
+        err: CoreError,
+        emitted_block_output: bool,
+        state: &mut TurnState,
+        step: &StepTrace,
+        cancel: &CancelToken,
+        event_sink: &mut F,
+    ) -> StreamOutcome
+    where
+        F: FnMut(&AgentEvent) + Send,
+    {
+        if !emitted_block_output && !cancel.is_cancelled() && err.is_context_window_exceeded() {
+            return StreamOutcome::PreOutputOverflow(err);
+        }
+        StreamOutcome::Finished(Box::new(
+            self.abort_step_and_finish(state, step, err, event_sink)
+                .await,
+        ))
     }
 
     /// 非 `ToolUse` 或无工具调用的终步收口：补齐未执行工具配对、落盘消息与 Trace 后发出 `RunFinished(Completed)`。

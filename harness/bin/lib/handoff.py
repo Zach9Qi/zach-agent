@@ -14,7 +14,6 @@ from . import checks, core
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _TASK_ID = re.compile(r"(?<![A-Za-z0-9])(T-\d+)(?![A-Za-z0-9])", re.IGNORECASE)
-_EXACT_TASK_ID = re.compile(r"^T-\d+$", re.IGNORECASE)
 # 只取任务表每行的前两格（编号、规格链接），不依赖状态等其余列
 _SPEC_ROW = re.compile(r"^\|\s*(T-\d+)\s*\|\s*\[([^\]]+)\]\(([^)\s]+)\)")
 _MAIN = ("main", "master")
@@ -40,27 +39,6 @@ def current_branch() -> str:
 
 def handoff_path(policy: dict | None = None, branch: str | None = None) -> Path:
     return core.ROOT / _cfg(policy)["dir"] / f"{branch_slug(branch or current_branch())}.md"
-
-
-def prefetch_path(task_id: str) -> Path | None:
-    """任务预取调研简报路径（存于共享 .git/hx-prefetch/，跨 worktree 复用且不污染工作区）。"""
-    tid = (task_id or "").strip().upper()
-    if not _EXACT_TASK_ID.match(tid):
-        return None
-    cdir = core.common_dir()
-    if cdir is None or not cdir.is_dir():
-        return None
-    return cdir / "hx-prefetch" / f"{tid}.md"
-
-
-def _existing_prefetch(task_id: str) -> Path | None:
-    pf = prefetch_path(task_id)
-    if pf is None:
-        return None
-    try:
-        return pf if pf.is_file() else None
-    except OSError:
-        return None
 
 
 def dirty_files() -> list[str]:
@@ -164,17 +142,10 @@ def build_brief(policy: dict | None = None) -> str:
     current = next((t for t in tasks if m and t["id"].upper() == m.group(1).upper()), None)
     if current:
         out.append(f"当前任务：{current['id']} [{current['status']}] {current['title']}（{current['spec']}）")
-        if current["status"] != "done":
-            pf = _existing_prefetch(current["id"])
-            if pf is not None:
-                out.append(f"预取调研：{pf.as_posix()}（开写前直接读取）")
     pending = [t for t in tasks if t["status"] != "done"][:3]
     if pending:
         out.append("\n## 未完成任务（按任务表顺序，前 3 个）")
-        for t in pending:
-            pf = _existing_prefetch(t["id"])
-            tag = f" [已预取: {pf.as_posix()}]" if pf is not None else ""
-            out.append(f"- {t['id']} [{t['status']}] {t['title']}（{t['spec']}）{tag}")
+        out += [f"- {t['id']} [{t['status']}] {t['title']}（{t['spec']}）" for t in pending]
 
     if hf.is_file():
         if dirty or head is None:

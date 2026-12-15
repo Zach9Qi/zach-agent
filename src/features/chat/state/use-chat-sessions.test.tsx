@@ -46,7 +46,6 @@ function makeDetail(session: SessionSummaryDto): SessionDetailDto {
     session,
     messages: [{ id: `${session.id}:m1`, role: "user", content: "历史问题", createdAtMs: 1000 }],
     isActive: false,
-    resumable: false,
     compactions: [],
   };
 }

@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use agent_core::{
     BoxFuture, CancelToken, CoreError, CredentialStore, ModelProvider, ModelRequest, ModelStream,
-    ProtocolKind, ProviderRecoveryAction, ReasoningEffort, SecretString,
+    ProtocolKind, ReasoningEffort, SecretString,
 };
 use provider_common::{
     BoundedGetOptions, DEFAULT_LIST_MODELS_PAGE_TIMEOUT, DEFAULT_LIST_MODELS_TOTAL_TIMEOUT,
-    DEFAULT_MAX_MODELS_BODY_BYTES, ResettableHttpClient, RetryConfig, StreamRequestContext,
-    StreamTimeoutConfig, apply_extra_headers, fetch_get_bounded_with_retry,
-    insert_bearer_auth_header, insert_x_api_key_auth_header, open_json_sse_stream,
-    prepare_authenticated_headers, redact_message, validate_base_url_non_empty,
+    DEFAULT_MAX_MODELS_BODY_BYTES, ProviderRequestContext, RetryConfig, apply_extra_headers,
+    build_default_client, fetch_get_bounded_with_retry, insert_bearer_auth_header,
+    insert_x_api_key_auth_header, open_json_sse_stream, prepare_authenticated_headers,
+    redact_message, validate_base_url_non_empty,
 };
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
@@ -72,9 +72,6 @@ pub struct AnthropicConfig {
     pub credential_key: String,
     pub auth_mode: AuthMode,
     pub extra_headers: Vec<(String, String)>,
-    /// 流式 POST 三阶段超时（建连/响应头、TTFB、SSE 帧间空闲）。
-    pub stream_timeouts: StreamTimeoutConfig,
-    /// 仅用于非流式 GET `list_models` 的短重试配置（流式 POST 固定零内部重试）。
     pub max_retries: u32,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
@@ -89,7 +86,6 @@ impl Default for AnthropicConfig {
             credential_key: "anthropic".to_owned(),
             auth_mode: AuthMode::ApiKey,
             extra_headers: Vec::new(),
-            stream_timeouts: StreamTimeoutConfig::default(),
             max_retries: retry.max_retries,
             initial_backoff: retry.initial_backoff,
             max_backoff: retry.max_backoff,
@@ -111,7 +107,7 @@ impl AnthropicConfig {
 pub struct AnthropicProvider {
     config: AnthropicConfig,
     credentials: Arc<dyn CredentialStore>,
-    client: ResettableHttpClient,
+    client: reqwest::Client,
 }
 
 impl fmt::Debug for AnthropicProvider {
@@ -126,35 +122,21 @@ impl fmt::Debug for AnthropicProvider {
 }
 
 impl AnthropicProvider {
-    /// 使用默认可重置 `ResettableHttpClient` 创建适配器。
+    /// 使用默认 `reqwest::Client` 创建适配器。
     pub fn new(
         config: AnthropicConfig,
         credentials: Arc<dyn CredentialStore>,
     ) -> Result<Self, CoreError> {
-        let client = ResettableHttpClient::new_default()?;
-        Ok(Self::with_resettable_client(config, credentials, client))
+        let client = build_default_client()?;
+        Ok(Self::with_client(config, credentials, client))
     }
 
-    /// 使用外部提供的固定 `reqwest::Client` 创建适配器（测试注入的 `no_proxy` 客户端在 `reset_transport` 时不被覆盖）。
+    /// 使用外部提供的 `reqwest::Client` 创建适配器（便于共享连接池或本地测试禁用代理）。
     #[must_use]
     pub fn with_client(
         config: AnthropicConfig,
         credentials: Arc<dyn CredentialStore>,
         client: reqwest::Client,
-    ) -> Self {
-        Self::with_resettable_client(
-            config,
-            credentials,
-            ResettableHttpClient::from_fixed_client(client),
-        )
-    }
-
-    /// 使用可重置 HTTP 客户端句柄创建适配器（供 `RuntimeOrchestrator` 接入连接池重建能力）。
-    #[must_use]
-    pub fn with_resettable_client(
-        config: AnthropicConfig,
-        credentials: Arc<dyn CredentialStore>,
-        client: ResettableHttpClient,
     ) -> Self {
         Self {
             config,
@@ -208,9 +190,8 @@ impl AnthropicProvider {
                 None => format!("{base}/v1/models?limit=100"),
             };
 
-            let http_client = self.client.client();
             let body = fetch_get_bounded_with_retry(
-                &http_client,
+                &self.client,
                 &endpoint,
                 &headers,
                 BoundedGetOptions {
@@ -231,8 +212,7 @@ impl AnthropicProvider {
                         &format!("解析模型列表响应 JSON 失败: {err}"),
                         active_secret.as_ref(),
                     ),
-                    recovery: ProviderRecoveryAction::Fatal,
-                    retry_after_ms: None,
+                    retryable: false,
                     status_code: None,
                 })?;
 
@@ -278,14 +258,13 @@ impl AnthropicProvider {
 
         let encoded = encode_request(&request)?;
         let endpoint = format!("{base}/v1/messages");
-        let http_client = self.client.client();
         open_json_sse_stream(
-            StreamRequestContext {
-                client: &http_client,
+            ProviderRequestContext {
+                client: &self.client,
                 credentials: self.credentials.as_ref(),
                 credential_key: &self.config.credential_key,
                 endpoint: &endpoint,
-                timeouts: self.config.stream_timeouts,
+                retry: self.config.retry_config(),
             },
             &encoded,
             cancel,
@@ -311,10 +290,6 @@ impl ModelProvider for AnthropicProvider {
         cancel: CancelToken,
     ) -> BoxFuture<'_, Result<ModelStream, CoreError>> {
         Box::pin(self.open_stream(request, cancel))
-    }
-
-    fn reset_transport(&self) {
-        self.client.reset();
     }
 }
 

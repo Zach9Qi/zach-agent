@@ -206,33 +206,6 @@ class BriefTest(RepoTestCase):
                 self.assertNotIn("## 交接", handoff.build_brief(POLICY))
             self.assertTrue(read_called)
 
-    def test_brief_surfaces_prefetch_path_for_current_and_pending_tasks_across_worktrees(self):
-        # 非法任务号拒绝返回路径，防止路径穿越
-        for bad in ("", "../T-004", "T-abc", "T-004/extra"):
-            self.assertIsNone(handoff.prefetch_path(bad))
-
-        pf_dir = self.repo / ".git" / "hx-prefetch"
-        pf_dir.mkdir(parents=True)
-        for tid in ("T-001", "T-004", "T-005"):
-            (pf_dir / f"{tid}.md").write_text(f"# {tid} 调研\n", encoding="utf-8")
-
-        # 主检出简报在未完成任务列表中标注 [已预取: ...]，已完成 T-001 不出现
-        brief_main = handoff.build_brief(POLICY)
-        self.assertIn("T-005 [todo]", brief_main)
-        self.assertIn("[已预取:", brief_main)
-        self.assertIn("hx-prefetch/T-005.md", brief_main)
-        self.assertIn("hx-prefetch/T-004.md", brief_main)
-        self.assertNotIn("hx-prefetch/T-001.md", brief_main)
-
-        # linked worktree 经共享 common_dir 自动感知主检出写入的预取调研
-        wt = self.repo.parent / "wt-t004"
-        git_run(self.repo, "worktree", "add", "-b", "task/T-004-core", str(wt))
-        with mock.patch.object(core, "ROOT", wt):
-            brief_wt = handoff.build_brief(POLICY)
-        self.assertIn("当前任务：T-004 [doing] 微内核", brief_wt)
-        self.assertIn("预取调研：", brief_wt)
-        self.assertIn("hx-prefetch/T-004.md", brief_wt)
-
 
 class StopCheckTest(RepoTestCase):
     def test_clean_tree_and_untracked_only_pass(self):

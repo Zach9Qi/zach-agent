@@ -22,7 +22,6 @@ model: opus
 
 ## 拆分规则
 - 一个任务 = 一个可独立合并的 PR，目标体量控制在生产代码 ≤ 800 行、含测试总 diff ≤ 1,500 行、变更文件 ≤ 25；超过就按纵切拆成多个任务（不要把后端多协议、存储与整页 UI 打包进单一 PR）。
-- 执行计划任务表须标明每个任务的 `write_scope`（粗粒度目录/crate）、并发档位（`parallel-impl` / `serial-impl`）与 `prefetch` 时机：写集不交集或仅依赖已冻结契约的模块优先拆为 `parallel-impl`；改核心 SPI/Schema/IPC 的强耦合下游显式标为 `serial-impl`（允许在上游 `gate`/`review`/`ci` 期间预取 `explorer` 调研，但 `impl` 须等上游合入 `main`，不搞高风险投机叠分支）。
 - 批量规划控制单批规模：只对 `high` 风险契约批次单独开文档 PR（单次不超过 3 份 spec 或 1 个高风险域），`medium` 任务的 spec 与实现放在同一 PR；若上游已提供 `explorer` 产出的 SPI/分层速查摘要，直接基于摘要按需核对具体行号，避免通读无关测试夹具与全库源码。
 - 每个任务至少一个验收项带可执行的 check 命令。验收项写行为，不写实现，并遵循 `docs/quality/testing-strategy.md` 的单一归属层与风险分级：核心逻辑/契约落到最便宜的一层测试，不为同一规则叠写多层验收，也不为纯样式/静态文案要求单测。
 - risk：`low` = 人类直接局部指令、默认配置/默认行为调整、纯 UI 微调、文案、普通文档、只补测试、局部重构（按原始 `git diff --numstat` 生产改动 ≤ 150 行，且不触及高风险域、`docs/architecture/adr/`、顶层窗口/滚动壳层与新增 `design-waiver`）；`medium` = 单模块功能、新 provider 适配、UI 功能页、顶层布局壳层调整；`high` = 安全（审批、沙箱、脱敏、凭据）、IPC、持久化 Schema、跨模块 SPI/ADR、自动更新、发布。

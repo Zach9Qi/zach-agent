@@ -8,7 +8,7 @@ updated: 2026-12-13
 合并原人类指南、多代理分工与发布流程为一页，日常约定以根目录 `AGENTS.md` 为准，架构依据见 [ADR-0016](../architecture/adr/0016-harness-v3.md)。
 
 ## 1. 初始化与人类职责
-- **一次性初始化**：运行 `python harness/bin/hx.py setup`（配置 `core.hooksPath=.githooks`、同步子代理；在 linked worktree 中若 `bun.lock` 与主检出一致则自动联接 `node_modules`）；推荐本机安装 `sccache` 供 `hx gate` 自动复用多 worktree Rust 编译缓存；在 GitHub 开启 `main` 分支保护（必需检查 `verify (ubuntu-latest)`、`verify (windows-latest)`，禁强推）；填好 `.github/CODEOWNERS` 与 [vision.md](../product/vision.md)。
+- **一次性初始化**：运行 `python harness/bin/hx.py setup`（配置 `core.hooksPath=.githooks` 并同步子代理）；在 GitHub 开启 `main` 分支保护（必需检查 `verify (ubuntu-latest)`、`verify (windows-latest)`，禁强推）；填好 `.github/CODEOWNERS` 与 [vision.md](../product/vision.md)。
 - **日常操作**：
   - 代理在 CI 全绿且按风险分级满足审查条件后自行 squash 合并，人类随时抽查已合并的 `low` / 免复审 `medium` PR（对照 [review-rubric.md](../quality/review-rubric.md)）；发现漏审或 major 修复不到位记入 [harness-backlog.md](../exec-plans/harness-backlog.md)，若合并后修复 PR 增多则回退 `medium` 免复审。
   - spec frontmatter 标为 `blocked` 时，读“待澄清”并写下决定，把 `status` 改回 `todo`。
@@ -25,11 +25,7 @@ updated: 2026-12-13
 | `explorer` | 内置 `Explore`（不生成自定义文件） | flash | 继承主模型（`thinking: low`） | 需读多文件的大范围只读检索，只返结论与 `文件:行号` |
 | `reviewer` | Opus（`effort: high`） | pro | 继承主模型（`thinking: high`） | 门禁全绿后按风险分级静态审查 |
 
-- **并行、操作级流水线与上下文控制**：同 worktree 写代码单线程，不让两个代理同时改同一组文件；多任务并行用原生 `git worktree` 或 Claude `EnterWorktree`（新 worktree 进目录先跑 `python harness/bin/hx.py setup` 秒级联接 `node_modules`；`hx gate` 自动接入已装 `sccache`，静态检查无锁并发、重型套件经 `<git-common-dir>/hx-heavy.lock` 跨 worktree 互斥排队且支持 `--no-wait` 探测，Windows 下 `zach-agent.exe` 被占用时按 worktree 哈希隔离回退 target）。推进多任务执行计划时按三档操作级并发控制重叠：
-  1. `prefetch`（全任务默认）：只要下个任务 spec 冻结，上游进入 `gate`、`review` 或 `PR CI` 等待态时立即后台派 `explorer` 调研，由主控将摘要写入 `<git-common-dir>/hx-prefetch/<T-xxx>.md`（不入 git，跨 worktree 共享，`SessionStart` 自动提示路径）；
-  2. `parallel-impl`：`write_scope` 无交集或仅依赖已冻结契约的任务，直接多 worktree 并发 `impl`；
-  3. `serial-impl`：强代码/Schema/SPI 耦合的下游只并发预取调研，`impl` 严格等上游合并 `main` 后从干净 `main` 拉起，不做高风险投机叠分支。
-  Claude 侧需低成本子代理实现时直接传 `model: sonnet`。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；涉后端/IPC 的逻辑改动与纯 UI 排版调整分 PR 交付；口头新交互或视觉大改先用 3～5 条要点确认语义、显隐条件与边界再改码（大范围重设计推荐先 `/grill-me`）；**涉桌面交互/新面板的多批次改造，先交最小可运行垂直切片给人类实测后再铺开后续批次**；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。**单个实现上下文最多交付 1 个中/大型功能 PR**（续推下个 PR 前须新开会话或 `/compact`）；薄主控编排会话不亲自读写大段业务源码，可通过独立 worktree 子代理与后台非阻塞 `gh pr checks <PR> --watch --fail-fast` 事件唤醒按操作级流水线推进整份执行计划；大范围只读检索优先交 `explorer` 防上下文撞破 512k 墙；已注入 `AGENTS.md` 时按需读本手册与策略，不每次开局全量冷读。Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
+- **并行、体量与上下文控制**：同工作区写代码单线程，不让两个代理同时改同一组文件。Claude 侧需低成本子代理实现时直接传 `model: sonnet`。互不相交的任务需并行时用原生 `git worktree` 或 Claude `EnterWorktree`（Windows 若 `target/debug/zach-agent.exe` 被 `tauri dev` 占用，`hx gate` 自动复用 `%TEMP%\zach-agent-alt-target`）。单个任务目标控制生产代码 ≤ 800 行、总 diff ≤ 1,500 行；涉后端/IPC 的逻辑改动与纯 UI 排版调整分 PR 交付；口头新交互或视觉大改先用 3～5 条要点确认语义、显隐条件与边界再改码（大范围重设计推荐先 `/grill-me`）；**涉桌面交互/新面板的多批次改造，先交最小可运行垂直切片给人类实测后再铺开后续批次**；高风险规划单批建议 ≤ 3 份 spec 或 1 个高风险域。**单会话最多交付 1 个中/大型功能 PR**（高风险文档 PR 合并后继续做实现，或续推下一个 PR 前须先新开会话或 `/compact`），大范围只读检索优先交 `explorer` 防上下文撞破 512k 墙；已注入 `AGENTS.md` 时按需读本手册与策略，不每次开局全量冷读。Windows PowerShell 5.1 发 PR 正文统一用 `--body-file` 或单引号 here-string（`@'...'@`），避免双引号破坏反引号与转义。
 - **审查按风险分级**：编码中途只跑定向单测或 `python harness/bin/hx.py gate --fast`，仅提交前与修完审查后各跑一次完整 `python harness/bin/hx.py gate`（按域过滤，静态检查并行、重型套件串行防多核争抢）全绿再调 `reviewer`；改动顶层窗口/滚动壳层（`src/app/App.tsx` 主骨架、`TitleBar.tsx`、`SettingsView.tsx` 外壳、`src/styles.css` 布局规则）推 PR 前须本地跑定向 `e2e/smoke.spec.ts`。调 `reviewer` 提供 spec 路径或任务边界、验收项、风险等级与 diff 范围，不给作者自述（高风险纯文档批次可附带只读 `explorer` 产出的纯事实符号表作为检索起点）；`reviewer` 不构建、不跑测试；带 `gate_gap` 的 finding 须补机械检查或记入 `harness-backlog.md`。除 `high` 风险契约批次外不再单开文档 PR，`medium` 任务的 spec 与实现放在同一 PR 同步审查；人类直接指派的 `low` 改动免 spec、免审。本地 `.githooks/pre-push` 仅防直推 `main`，不再重复跑完整 `hx gate`；PR CI 按变更域过滤（`frontend` / `e2e` / `rust` / `harness`），每日定时 `schedule` 与手动 `workflow_dispatch` 触发全量（含 `E2E_ALL_SCHEMES=1` 全双模式），`push main` 仅在锁文件或 Cargo 清单变更时按域刷新基线缓存，普通源码改动不在 `push main` 重复重跑。
 
 | 风险 | 典型改动 | 审查与合并规则 |

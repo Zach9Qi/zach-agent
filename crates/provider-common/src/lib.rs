@@ -12,7 +12,6 @@ mod client;
 mod encode;
 mod error;
 mod http;
-mod retry_after;
 mod sse;
 #[cfg(feature = "test-support")]
 pub mod test_support;
@@ -23,8 +22,8 @@ use std::time::Duration;
 pub use agent_core::{DEFAULT_API_PATH_PREFIX, MAX_MODEL_ID_CHARS, normalize_model_id};
 
 pub use crate::client::{
-    ProviderRequestContext, ResettableHttpClient, StreamRequestContext, build_bearer_headers,
-    fetch_openai_models, open_json_sse_stream, prepare_authenticated_headers,
+    ProviderRequestContext, build_bearer_headers, fetch_openai_models, open_json_sse_stream,
+    prepare_authenticated_headers,
 };
 pub use crate::encode::{
     OpenAiCacheRetentionDirective, OpenAiWirePromptCacheOptions, encode_image_url,
@@ -33,28 +32,25 @@ pub use crate::encode::{
     unhydrated_tool_image_ref_error, validate_request_basics,
 };
 pub use crate::error::{
-    CONNECT_TIMEOUT_CODE, CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,
-    INSUFFICIENT_QUOTA_CODE, STREAM_IDLE_TIMEOUT_CODE, build_normalized_provider_error,
-    classify_http_status, connect_timeout_error, is_context_window_exceeded_error,
-    is_retryable_status, map_http_error, map_http_error_with_retry_after, map_transport_error,
-    models_timeout_error, redact_message, stream_idle_timeout_error, value_to_code_string,
+    CONTEXT_LENGTH_EXCEEDED_CODE, HttpErrorDetail, HttpErrorEnvelope,
+    build_normalized_provider_error, is_context_window_exceeded_error, is_retryable_status,
+    map_http_error, map_transport_error, models_timeout_error, redact_message,
+    value_to_code_string,
 };
 pub use crate::http::{
-    BoundedGetOptions, DEFAULT_STREAM_CONNECT_HEADERS_TIMEOUT_MS,
-    DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS, MAX_ERROR_BODY_BYTES,
-    MAX_PARSED_RETRY_AFTER_MS, MAX_RETRY_AFTER_SECS, RetryConfig, StreamTimeoutConfig,
+    BoundedGetOptions, MAX_ERROR_BODY_BYTES, MAX_RETRY_AFTER_SECS, RetryConfig,
     active_secret_from_credential, apply_extra_headers, backoff_delay, build_default_client,
     cancellable_sleep, cancellable_sleep_until, fetch_get_bounded_with_retry,
     insert_bearer_auth_header, insert_x_api_key_auth_header, load_required_secret,
-    parse_retry_after, parse_retry_after_ms, read_bounded_body, read_error_body,
-    read_error_body_with_deadline, send_post_stream, validate_base_url_non_empty,
+    parse_retry_after, read_bounded_body, read_error_body, read_error_body_with_deadline,
+    send_post_stream_with_retry, validate_base_url_non_empty,
 };
 pub use crate::sse::{
     ChannelEventStream, InvalidUtf8Error, SseEventDecoder, SseFrame, SseLineFramer,
     invalid_sse_json_error, invalid_utf8_error, spawn_sse_stream, stream_disconnected_error,
 };
 pub use crate::wire::{
-    OpenAiModelItem, OpenAiModelsResponse, classify_sse_error_code, deserialize_null_default,
+    OpenAiModelItem, OpenAiModelsResponse, deserialize_null_default,
     is_openai_error_context_overflow, is_retryable_error_code, parse_openai_models_response,
     parse_sse_error, parse_sse_json_frame,
 };

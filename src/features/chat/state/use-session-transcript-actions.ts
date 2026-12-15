@@ -206,16 +206,14 @@ export function useSessionTranscriptActions({
       );
       setTranscripts((prev) => appendAcceptedRunMessages(prev, payload));
 
-      if (!payload.isResume) {
-        if (payload.sessionIdForRequest === null) {
-          if (payload.shouldFocusNewSession) {
-            setActiveTarget((prev) => ({ ...prev, activeSessionId: payload.ackSessionId }));
-            setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: EMPTY_COMPOSER_DRAFT }));
-          }
-        } else {
-          const existingSessionId = payload.sessionIdForRequest;
-          setDrafts((prev) => ({ ...prev, [existingSessionId]: EMPTY_COMPOSER_DRAFT }));
+      if (payload.sessionIdForRequest === null) {
+        if (payload.shouldFocusNewSession) {
+          setActiveTarget((prev) => ({ ...prev, activeSessionId: payload.ackSessionId }));
+          setDrafts((prev) => ({ ...prev, [NEW_SESSION_DRAFT_KEY]: EMPTY_COMPOSER_DRAFT }));
         }
+      } else {
+        const existingSessionId = payload.sessionIdForRequest;
+        setDrafts((prev) => ({ ...prev, [existingSessionId]: EMPTY_COMPOSER_DRAFT }));
       }
     },
     [setActiveTarget, setDrafts, setSessions, setTranscripts],
@@ -255,22 +253,12 @@ export function useSessionTranscriptActions({
   );
 
   const markSessionIdle = useCallback(
-    (sessionId: string, resumable?: boolean) => {
+    (sessionId: string) => {
       setSessions((prev) =>
         prev.map((item) => (item.id === sessionId ? { ...item, isActive: false } : item)),
       );
-      if (resumable !== undefined) {
-        setTranscripts((prev) => {
-          const existing = prev[sessionId];
-          if (!existing) return prev;
-          return {
-            ...prev,
-            [sessionId]: { ...existing, resumable },
-          };
-        });
-      }
     },
-    [setSessions, setTranscripts],
+    [setSessions],
   );
 
   const updateContextStatus = useCallback(
@@ -324,7 +312,6 @@ export function useSessionTranscriptActions({
             ...prev,
             [sessionId]: {
               ...existing,
-              resumable: detail.resumable,
               compactions: detail.compactions,
               contextStatus: detail.contextStatus ?? null,
             },

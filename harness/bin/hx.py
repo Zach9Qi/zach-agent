@@ -4,18 +4,16 @@
   hx check slop|tests|docs|arch|pr-size  机械检查（pre-commit / CI 调用）
   hx check commit-msg --file F      检查单条提交信息（commit-msg 钩子调用）
   hx check commits [--range R]      检查分支上的全部提交信息（CI 调用）
-  hx gate [--base REF] [--no-wait]  唯一的本地门禁：按变更域跑检查（静态并行、重型跨 worktree 互斥串行）
+  hx gate [--base REF]              唯一的本地门禁：按变更域跑检查（代理手跑，静态检查并行、重型套件串行）
   hx gate --staged --fast           按暂存域只跑 lint/typecheck/rs-fmt 与秒级检查（pre-commit 调用）
   hx sync-agents [--check]          从 harness/agents/ 生成 .claude/agents、.agents/agents 与 .pi/agents
-  hx setup                          设置 core.hooksPath=.githooks、同步子代理并热启动 linked worktree 依赖
+  hx setup                          设置 core.hooksPath=.githooks 并同步子代理
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-import hashlib
 import os
 import shutil
 import subprocess
@@ -151,19 +149,9 @@ def _tool_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _GIT_HOOK_ENV}
 
 
-def _alt_target_dir(root: Path) -> Path:
-    """按 worktree 绝对路径哈希分配独立回退 target 目录，避免多 worktree 争抢同一 .cargo-lock。"""
-    digest = hashlib.sha256(os.path.normcase(str(root.resolve())).encode("utf-8")).hexdigest()[:8]
-    return Path(tempfile.gettempdir()) / f"zach-agent-alt-target-{digest}"
-
-
 def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path | None]:
-    """构建 Cargo 运行环境：本机存在 sccache 时自动复用缓存；Windows exe 被占时按 worktree 隔离回退目录。"""
+    """Windows 下 target/debug/zach-agent.exe 被运行中的 tauri dev 占用时，自动切到统一临时构建目录复用缓存。"""
     env = _tool_env()
-    if "RUSTC_WRAPPER" not in env:
-        sccache = shutil.which("sccache", path=env.get("PATH", ""))
-        if sccache:
-            env["RUSTC_WRAPPER"] = sccache
     win = (os.name == "nt") if is_windows is None else is_windows
     if not win or env.get("CARGO_TARGET_DIR"):
         return env, None
@@ -174,52 +162,11 @@ def _cargo_env(*, is_windows: bool | None = None) -> tuple[dict[str, str], Path 
         with exe.open("r+b"):
             return env, None
     except PermissionError:
-        alt = _alt_target_dir(core.ROOT)
+        alt = Path(tempfile.gettempdir()) / "zach-agent-alt-target"
         env["CARGO_TARGET_DIR"] = str(alt)
         return env, alt
     except OSError:
         return env, None
-
-
-def _head_branch_fast(git_dir: Path) -> str:
-    try:
-        text = (git_dir / "HEAD").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return "HEAD"
-    return text[len("ref: refs/heads/"):] if text.startswith("ref: refs/heads/") else "HEAD"
-
-
-_HEAVY_LOCK_ENV = "HX_HEAVY_LOCK_HELD"
-
-
-@contextlib.contextmanager
-def _heavy_gate_lock(*, no_wait: bool = False):
-    dirs = core.worktree_dirs(core.ROOT, ignore_git_env=True)
-    if dirs is None or not dirs[2].is_dir():
-        yield
-        return
-    _, git_dir, cdir = dirs
-    lock_path = (cdir / "hx-heavy.lock").resolve()
-    lock_key = os.path.normcase(str(lock_path))
-    if os.environ.get(_HEAVY_LOCK_ENV) == lock_key:
-        yield
-        return
-    owner = f"{_head_branch_fast(git_dir)} pid={os.getpid()} root={core.ROOT.name}"
-    with core.file_lock(
-        lock_path,
-        owner,
-        no_wait=no_wait,
-        on_wait=lambda holder: print(f"[gate] 等待其他 worktree 释放重算槽（持有者：{holder}）...", flush=True),
-    ):
-        prev = os.environ.get(_HEAVY_LOCK_ENV)
-        os.environ[_HEAVY_LOCK_ENV] = lock_key
-        try:
-            yield
-        finally:
-            if prev is None:
-                os.environ.pop(_HEAVY_LOCK_ENV, None)
-            else:
-                os.environ[_HEAVY_LOCK_ENV] = prev
 
 
 _PRINT_LOCK = threading.Lock()
@@ -378,15 +325,9 @@ def cmd_gate(args) -> int:
         if not _run_gate_cmd(name, cmd, env=env):
             failed.append(name)
 
-    if heavy_jobs:
-        try:
-            with _heavy_gate_lock(no_wait=getattr(args, "no_wait", False)):
-                for name, cmd, env in heavy_jobs:
-                    if not _run_gate_cmd(name, cmd, env=env):
-                        failed.append(name)
-        except core.LockBusyError as exc:
-            print(f"[gate] 重算槽正被占用（{exc}），按 --no-wait 退出", flush=True)
-            return 75
+    for name, cmd, env in heavy_jobs:
+        if not _run_gate_cmd(name, cmd, env=env):
+            failed.append(name)
 
     if scope["harness"] and not args.fast and cmd_sync_agents(True) != 0:
         failed.append("sync-agents")
@@ -418,38 +359,6 @@ def cmd_gate(args) -> int:
     return 0
 
 
-def _prep_worktree_node_modules() -> None:
-    """linked worktree 且 bun.lock 与主检出一致时，秒级联接主检出 node_modules 免重装。"""
-    dirs = core.worktree_dirs(core.ROOT, ignore_git_env=True)
-    if dirs is None or os.path.normcase(str(dirs[1])) == os.path.normcase(str(dirs[2])):
-        return
-    wt_root, _, common = dirs
-    main_root = common.parent
-    if common.name != ".git" or os.path.normcase(str(main_root)) == os.path.normcase(str(wt_root)):
-        return
-    wt_nm, main_nm = core.ROOT / "node_modules", main_root / "node_modules"
-    if os.path.lexists(wt_nm) or not main_nm.is_dir():
-        return
-    wt_lock, main_lock = core.ROOT / "bun.lock", main_root / "bun.lock"
-    try:
-        if not (wt_lock.is_file() and main_lock.is_file() and wt_lock.read_bytes() == main_lock.read_bytes()):
-            print("[setup] 当前 worktree 的 bun.lock 与主检出不一致，请运行 bun install")
-            return
-        if os.name == "nt":
-            if any(ch in str(wt_nm) + str(main_nm) for ch in "&|<>^%\r\n"):
-                print("[setup] 提醒：路径含 cmd 特殊字符，跳过联接，请运行 bun install")
-                return
-            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(wt_nm), str(main_nm)], capture_output=True, text=True)
-            if r.returncode != 0 or not wt_nm.exists():
-                print("[setup] 提醒：未能自动联接 node_modules，请运行 bun install")
-                return
-        else:
-            os.symlink(main_nm, wt_nm, target_is_directory=True)
-        print("[setup] 已联接主检出 node_modules（若本分支修改依赖，请先删除联接再运行 bun install）")
-    except OSError:
-        print("[setup] 提醒：未能自动联接 node_modules，请运行 bun install")
-
-
 def cmd_setup() -> int:
     core.git("config", "core.hooksPath", ".githooks")
     for name in ("pre-commit", "commit-msg", "pre-push"):
@@ -457,7 +366,6 @@ def cmd_setup() -> int:
         if p.exists():
             p.chmod(0o755)
     print("已设置 core.hooksPath=.githooks")
-    _prep_worktree_node_modules()
     return cmd_sync_agents(check=False)
 
 
@@ -474,7 +382,6 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--base")
     gt.add_argument("--staged", action="store_true", help="按暂存区路径判定变更域（pre-commit）")
     gt.add_argument("--fast", action="store_true", help="跳过单测、clippy 与 harness 自测")
-    gt.add_argument("--no-wait", action="store_true", help="重算槽被其他 worktree 占用时不等待，立即返回 75")
     sa = sub.add_parser("sync-agents")
     sa.add_argument("--check", action="store_true")
     sub.add_parser("setup")

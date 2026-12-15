@@ -5,9 +5,8 @@ use std::collections::VecDeque;
 
 use agent_core::{
     ContentBlock, CoreError, ImageSource, Message, ModelRequest, ModelStreamEvent, PartialUsage,
-    ProtocolKind, ProviderRecoveryAction, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
-    ResponseAccumulator, Role, SecretString, StopReason, StreamBlockDelta, StreamBlockKind,
-    SystemPrompt, ToolResultContent,
+    ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role,
+    SecretString, StopReason, StreamBlockDelta, StreamBlockKind, SystemPrompt, ToolResultContent,
 };
 use provider_common::{CONTEXT_LENGTH_EXCEEDED_CODE, SseEventDecoder};
 use serde::Deserialize;
@@ -322,11 +321,11 @@ fn maps_failed_and_error_events_with_redaction() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("rate_limit_exceeded"));
-            assert_eq!(*recovery, ProviderRecoveryAction::RateLimitedOrOverloaded);
+            assert!(*retryable);
             assert!(!message.contains("sk-proj-leak-probe-777888"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -343,11 +342,11 @@ fn maps_failed_and_error_events_with_redaction() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("server_error"));
-            assert_eq!(*recovery, ProviderRecoveryAction::TransientTransport);
+            assert!(*retryable);
             assert!(!message.contains("gw_secret_token_999"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -367,7 +366,7 @@ fn maps_failed_and_error_events_with_redaction() {
         fatal_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         } if c == "invalid_prompt"
     ));
@@ -380,9 +379,9 @@ fn maps_failed_and_error_events_with_redaction() {
         .expect("纯文本 error 必须报错");
     match &plain_err {
         CoreError::Provider {
-            message, recovery, ..
+            message, retryable, ..
         } => {
-            assert_eq!(*recovery, ProviderRecoveryAction::Fatal);
+            assert!(!retryable);
             assert!(!message.contains("secret_plain_tok"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -406,11 +405,11 @@ fn maps_failed_and_error_events_with_redaction() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("invalid_api_key"));
-            assert_eq!(*recovery, ProviderRecoveryAction::Fatal);
+            assert!(!retryable);
             assert!(!message.contains("gw-token-custom-alpha-42"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -434,11 +433,11 @@ fn maps_failed_and_error_events_with_redaction() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("server_error"));
-            assert_eq!(*recovery, ProviderRecoveryAction::TransientTransport);
+            assert!(*retryable);
             assert!(!message.contains("gw-token-custom-alpha-42"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -462,11 +461,11 @@ fn maps_failed_and_error_events_with_redaction() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             ..
         } => {
             assert_eq!(code.as_deref(), Some("authentication_error"));
-            assert_eq!(*recovery, ProviderRecoveryAction::Fatal);
+            assert!(!retryable);
             assert!(!message.contains("gw-token-custom-alpha-42"));
             assert!(message.contains("[REDACTED]"));
         }
@@ -606,7 +605,7 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
         err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         } if c == "stream_disconnected"
     ));
@@ -624,7 +623,7 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
         trunc_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         } if c == "stream_disconnected"
     ));
@@ -642,12 +641,12 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
         cut_json_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         } if c == "stream_disconnected"
     ));
 
-    // 3. 完整行内含非法 UTF-8 字节 -> invalid_utf8 (Fatal)
+    // 3. 完整行内含非法 UTF-8 字节 -> invalid_utf8 (retryable: false)
     let bad_utf8 = b"data: \xFF\xFE\n\n";
     let bad_utf8_err = decode_in_chunks(bad_utf8, 16)
         .into_iter()
@@ -657,12 +656,12 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
         bad_utf8_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         } if c == "invalid_utf8"
     ));
 
-    // 4. 完整帧内畸形 JSON -> invalid_sse_json (Fatal)
+    // 4. 完整帧内畸形 JSON -> invalid_sse_json (retryable: false)
     let bad_json = b"event: response.created\ndata: {not-valid-json\n\n";
     let bad_json_err = decode_in_chunks(bad_json, 16)
         .into_iter()
@@ -672,7 +671,7 @@ fn reports_retryable_disconnect_on_premature_eof_and_classifies_malformed_frames
         bad_json_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         } if c == "invalid_sse_json"
     ));
@@ -817,11 +816,11 @@ fn maps_context_overflow_in_incomplete_terminal_and_failed_sse_events() {
             CoreError::Provider {
                 code,
                 message,
-                recovery,
+                retryable,
                 ..
             } => {
                 assert_eq!(code.as_deref(), Some(CONTEXT_LENGTH_EXCEEDED_CODE));
-                assert_eq!(recovery, ProviderRecoveryAction::ContextOverflow);
+                assert!(!retryable);
                 assert!(!message.contains("gw-resp-overflow-77"));
             }
             other => panic!("预期 Provider 错误，实际：{other:?}"),
@@ -841,7 +840,7 @@ fn maps_context_overflow_in_incomplete_terminal_and_failed_sse_events() {
         neg_err,
         CoreError::Provider {
             code: Some(ref c),
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         } if c == "invalid_request_error"
     ));

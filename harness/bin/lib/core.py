@@ -1,15 +1,12 @@
 """harness 公共工具：路径、策略、git。只依赖 Python 标准库，不写任何状态文件。"""
 from __future__ import annotations
 
-import contextlib
-import errno
 import fnmatch
 import json
 import os
 import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -23,115 +20,6 @@ _SIMPLE_REF = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 class HxError(Exception):
     """可预期的失败：打印给代理看，不打印堆栈。"""
-
-
-class LockBusyError(HxError):
-    """跨进程文件锁已被占用且调用方指定不等待。"""
-
-
-_LOCK_BUSY_ERRNOS = frozenset(
-    e for e in (
-        getattr(errno, "EACCES", -1),
-        getattr(errno, "EAGAIN", -1),
-        getattr(errno, "EWOULDBLOCK", -1),
-        getattr(errno, "EDEADLK", -1),
-        getattr(errno, "EDEADLOCK", -1),
-    )
-    if e >= 0
-)
-
-
-def _try_lock_fd(fd: int) -> bool:
-    if os.name == "nt":
-        import msvcrt
-
-        os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError as exc:
-            if exc.errno in _LOCK_BUSY_ERRNOS:
-                return False
-            raise
-    import fcntl
-
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return True
-    except OSError as exc:
-        if exc.errno in _LOCK_BUSY_ERRNOS:
-            return False
-        raise
-
-
-def _unlock_fd(fd: int) -> None:
-    if os.name == "nt":
-        import msvcrt
-
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-def _read_lock_owner(fd: int) -> str:
-    """从偏移 1 读取锁持有者描述，避开 Windows 偏移 0 的强制字节锁区域。"""
-    try:
-        os.lseek(fd, 1, os.SEEK_SET)
-        return os.read(fd, 256).decode("utf-8", errors="replace").strip()
-    except OSError:
-        return ""
-
-
-def _write_lock_owner(fd: int, owner: str) -> None:
-    try:
-        payload = b" " + owner.encode("utf-8", errors="replace")[:250] + b"\n"
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.write(fd, payload)
-        os.ftruncate(fd, len(payload))
-    except OSError:
-        pass
-
-
-@contextlib.contextmanager
-def file_lock(
-    lock_path: Path,
-    owner: str,
-    *,
-    no_wait: bool = False,
-    poll_interval: float = 0.25,
-    on_wait=None,
-):
-    """跨进程互斥锁（基于 OS 字节/文件锁，进程异常退出由内核自动释放）。"""
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
-    fd = os.open(str(lock_path), flags, 0o644)
-    acquired = False
-    notified = False
-    try:
-        while not _try_lock_fd(fd):
-            holder = _read_lock_owner(fd)
-            if not holder:
-                time.sleep(min(poll_interval, 0.05))
-                holder = _read_lock_owner(fd)
-            if no_wait:
-                raise LockBusyError(holder or "其他进程")
-            if not notified and on_wait is not None:
-                on_wait(holder or "其他进程")
-                notified = True
-            time.sleep(poll_interval)
-        acquired = True
-        _write_lock_owner(fd, owner)
-        yield
-    finally:
-        if acquired:
-            try:
-                _unlock_fd(fd)
-            except OSError:
-                pass
-        os.close(fd)
 
 
 def setup_stdio() -> None:
@@ -186,9 +74,9 @@ def git(*args: str) -> subprocess.CompletedProcess:
     )
 
 
-def _fast_git_dirs_at(base_path: Path, *, ignore_git_env: bool = False) -> tuple[Path, Path, Path] | None:
+def _fast_git_dirs_at(base_path: Path) -> tuple[Path, Path, Path] | None:
     """从 base_path 向上查找最近 .git，零子进程返回 (工作区根, git_dir, common_dir)。"""
-    if not ignore_git_env and (os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR")):
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR"):
         return None
     cur = base_path.resolve()
     while True:
@@ -290,41 +178,25 @@ def current_branch() -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def worktree_dirs(path: Path | None = None, *, ignore_git_env: bool = False) -> tuple[Path, Path, Path] | None:
-    """返回 (工作区根, 当前 git 目录, 共享 git 目录)；不在 git 工作区内时返回 None。"""
-    target = ROOT if path is None else path
-    if ignore_git_env:
-        return _fast_git_dirs_at(target, ignore_git_env=True)
+def _git_dirs(path: Path) -> tuple[Path, Path] | None:
+    """返回 (工作区根, 共享 git 目录)；path 不在 git 工作区内时返回 None。"""
     if not (os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR")):
-        return _fast_git_dirs_at(target)
+        fast = _fast_git_dirs_at(path)
+        return (fast[0], fast[2]) if fast is not None else None
     try:
         r = subprocess.run(
-            ["git", "-C", str(target), "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"],
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel", "--git-common-dir"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
-    if r.returncode != 0 or len(lines) != 3:
+    if r.returncode != 0 or len(lines) != 2:
         return None
-    top, gdir, common = Path(lines[0]), Path(lines[1]), Path(lines[2])
-    if not gdir.is_absolute():
-        gdir = target / gdir
+    top, common = Path(lines[0]), Path(lines[1])
     if not common.is_absolute():
-        common = target / common
-    return top.resolve(), gdir.resolve(), common.resolve()
-
-
-def _git_dirs(path: Path) -> tuple[Path, Path] | None:
-    """返回 (工作区根, 共享 git 目录)；path 不在 git 工作区内时返回 None。"""
-    res = worktree_dirs(path)
-    return (res[0], res[2]) if res is not None else None
-
-
-def common_dir(*, ignore_git_env: bool = False) -> Path | None:
-    """返回当前工作区所属仓库的共享 .git 目录（主检出与所有 linked worktree 共用）。"""
-    dirs = worktree_dirs(ROOT, ignore_git_env=ignore_git_env)
-    return dirs[2] if dirs is not None else None
+        common = path / common
+    return top.resolve(), common.resolve()
 
 
 def session_root(cwd: str | os.PathLike | None, anchor: Path | None = None) -> Path | None:

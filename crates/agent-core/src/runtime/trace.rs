@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 use crate::error::CoreError;
 use crate::ir::{
     AgentEvent, ModelResponse, ModelStreamEvent, StopReason, StreamBlockDelta, StreamBlockKind,
-    TokenUsage, ToolOutput, TraceAttemptRecord, TraceAttemptStatus, TraceEntry, TraceStepStatus,
-    TraceToolRecord, TraceToolStatus,
+    TokenUsage, ToolOutput, TraceEntry, TraceStepStatus, TraceToolRecord, TraceToolStatus,
 };
 use crate::spi::ToolCallContext;
 
@@ -34,9 +33,6 @@ pub(super) struct StepTrace {
     pub(super) usage: TokenUsage,
     pub(super) cost_micro_usd: Option<u64>,
     tool_calls: Vec<TraceToolRecord>,
-    attempts: Vec<TraceAttemptRecord>,
-    next_attempt_index: u32,
-    active_attempt_index: Option<u32>,
     context_through_seq: Option<u64>,
     pub(super) context_hard_truncated: bool,
     context_compaction_id: Option<String>,
@@ -59,9 +55,6 @@ impl StepTrace {
             usage: TokenUsage::default(),
             cost_micro_usd: None,
             tool_calls: Vec::new(),
-            attempts: Vec::new(),
-            next_attempt_index: 0,
-            active_attempt_index: None,
             context_through_seq: None,
             context_hard_truncated: false,
             context_compaction_id: None,
@@ -96,104 +89,6 @@ impl StepTrace {
         self.context_hard_truncated = false;
         self.context_compaction_id = None;
         self.context_fingerprint = None;
-        self.active_attempt_index = None;
-    }
-
-    /// 开启本步内的一次模型调用尝试：重置当次调用计时指标并分配单调递增的 0-based `attempt_index`。
-    pub(super) fn begin_attempt(&mut self, request_model: &str) -> u32 {
-        self.first_token_ms = None;
-        self.model_duration_ms = None;
-        self.stop_reason = None;
-        self.usage = TokenUsage::default();
-        self.cost_micro_usd = None;
-        if !request_model.trim().is_empty() {
-            self.model = Some(request_model.to_owned());
-        }
-        let attempt_index = self.next_attempt_index;
-        self.next_attempt_index = self.next_attempt_index.saturating_add(1);
-        self.active_attempt_index = Some(attempt_index);
-        self.begin_model_call();
-        attempt_index
-    }
-
-    pub(super) fn peek_next_attempt_index(&self) -> u32 {
-        self.next_attempt_index
-    }
-
-    fn attempt_model_label(&self) -> String {
-        self.model
-            .clone()
-            .filter(|m| !m.trim().is_empty())
-            .unwrap_or_else(|| self.request_model.clone())
-    }
-
-    /// 冻结成功尝试的计时与响应元数据；若此前存在失败尝试，补记最终 `Completed` 尝试记录。
-    pub(super) fn finish_attempt_success(
-        &mut self,
-        response: &ModelResponse,
-        had_partial_output: bool,
-    ) -> u64 {
-        let duration_ms = self.finish_model_call();
-        self.observe_response(response);
-        let attempt_index = self.active_attempt_index.take().unwrap_or(0);
-        if !self.attempts.is_empty() {
-            self.attempts.push(TraceAttemptRecord {
-                attempt_index,
-                model: self.attempt_model_label(),
-                status: TraceAttemptStatus::Completed,
-                error_code: None,
-                error_message: None,
-                duration_ms,
-                first_token_ms: self.first_token_ms,
-                had_partial_output,
-                created_at_ms: now_unix_ms(),
-            });
-        }
-        duration_ms
-    }
-
-    /// 冻结并隔离失败尝试，将其记入 `attempts` 返回记录副本供 `StepAttemptFailed` 广播。
-    pub(super) fn finish_attempt_failed(
-        &mut self,
-        err: &CoreError,
-        had_partial_output: bool,
-    ) -> TraceAttemptRecord {
-        let duration_ms = self.finish_model_call();
-        let attempt_index = self.active_attempt_index.take().unwrap_or(0);
-        let (error_code, error_message) = match err {
-            CoreError::Provider { code, message, .. } => (code.clone(), message.clone()),
-            other => (None, other.to_string()),
-        };
-        let record = TraceAttemptRecord {
-            attempt_index,
-            model: self.attempt_model_label(),
-            status: TraceAttemptStatus::Failed,
-            error_code,
-            error_message: Some(error_message),
-            duration_ms,
-            first_token_ms: self.first_token_ms,
-            had_partial_output,
-            created_at_ms: now_unix_ms(),
-        };
-        self.attempts.push(record.clone());
-        record
-    }
-
-    /// 冻结被取消的模型尝试并记入 `attempts`。
-    pub(super) fn finish_attempt_cancelled(&mut self, had_partial_output: bool) {
-        let duration_ms = self.finish_model_call();
-        let attempt_index = self.active_attempt_index.take().unwrap_or(0);
-        self.attempts.push(TraceAttemptRecord {
-            attempt_index,
-            model: self.attempt_model_label(),
-            status: TraceAttemptStatus::Cancelled,
-            error_code: None,
-            error_message: None,
-            duration_ms,
-            first_token_ms: self.first_token_ms,
-            had_partial_output,
-            created_at_ms: now_unix_ms(),
-        });
     }
 
     pub(super) fn observe_request_model(&mut self, model: &str) {
@@ -333,7 +228,6 @@ impl StepTrace {
             context_compaction_id: self.context_compaction_id.clone(),
             context_fingerprint: self.context_fingerprint.clone(),
             cost_micro_usd: self.cost_micro_usd,
-            attempts: self.attempts.clone(),
             created_at_ms: now_unix_ms(),
         }
     }

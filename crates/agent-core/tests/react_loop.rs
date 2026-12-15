@@ -17,12 +17,12 @@ use agent_core::{
     ApprovalRequest, BeforeToolCall, BoxFuture, CancelSource, CancelToken, ContentBlock,
     Context as ContextPlugin, ContextInput, CoreError, Hook, ImageSource, Message, ModelProvider,
     ModelRequest, ModelResponse, ModelStream, ModelStreamEvent, PartialUsage, PreparedContext,
-    ProtocolKind, ProviderRecoveryAction, ReasoningOpaque, RememberOption, RememberPayload,
-    ResponseAccumulator, RetryPolicy, Role, RunOutcome, StopReason, Storage, StoredMessage,
-    StreamBlockDelta, StreamBlockKind, SystemPrompt, TokenUsage, Tool, ToolCallContext,
-    ToolDefinition, ToolHookDecision, ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta,
-    ToolProgress, ToolResultContent, TraceStepStatus, TraceToolStatus, TurnOutcomeRecord,
-    TurnRequest, message_contains_inline_base64, tool_output_contains_inline_base64,
+    ProtocolKind, ReasoningOpaque, RememberOption, RememberPayload, ResponseAccumulator, Role,
+    RunOutcome, StopReason, Storage, StoredMessage, StreamBlockDelta, StreamBlockKind,
+    SystemPrompt, TokenUsage, Tool, ToolCallContext, ToolDefinition, ToolHookDecision,
+    ToolImageRef, ToolOutput, ToolOutputChannel, ToolOutputDelta, ToolProgress, ToolResultContent,
+    TraceStepStatus, TraceToolStatus, TurnOutcomeRecord, TurnRequest,
+    message_contains_inline_base64, tool_output_contains_inline_base64,
 };
 use futures_core::Stream;
 use serde_json::json;
@@ -41,22 +41,6 @@ fn event_kind_label(event: &AgentEvent) -> String {
             format!("UserMessagePersisted({turn_seq})")
         }
         AgentEvent::StepStarted { step_index, .. } => format!("StepStarted({step_index})"),
-        AgentEvent::StepAttemptFailed {
-            step_index,
-            attempt_index,
-            ..
-        } => format!("StepAttemptFailed({step_index},{attempt_index})"),
-        AgentEvent::StepRetryScheduled {
-            step_index,
-            attempt_index,
-            ..
-        } => format!("StepRetryScheduled({step_index},{attempt_index})"),
-        AgentEvent::StepRetryResolved {
-            step_index,
-            attempt_index,
-            resolution,
-            ..
-        } => format!("StepRetryResolved({step_index},{attempt_index},{resolution:?})"),
         AgentEvent::ModelStream { step_index, .. } => format!("ModelStream({step_index})"),
         AgentEvent::ModelCompleted { step_index, .. } => format!("ModelCompleted({step_index})"),
         AgentEvent::ToolCallStarted {
@@ -409,14 +393,14 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
         matches!(
             bad_err,
             CoreError::Provider {
-                recovery: ProviderRecoveryAction::Fatal,
+                retryable: false,
                 ..
             }
         ),
         "畸形工具 JSON 应为不可重试 Provider 错误，实际：{bad_err:?}"
     );
 
-    // 3. 未收到 MessageStop 提前断流（即使半截 JSON）归类为 TransientTransport
+    // 3. 未收到 MessageStop 提前断流（即使半截 JSON）归类为 retryable: true
     let mut truncated_acc = ResponseAccumulator::new();
     for ev in [
         ModelStreamEvent::BlockStart {
@@ -438,14 +422,14 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
         matches!(
             trunc_err,
             CoreError::Provider {
-                recovery: ProviderRecoveryAction::TransientTransport,
+                retryable: true,
                 ..
             }
         ),
         "提前断流应为可重试 Provider 错误，实际：{trunc_err:?}"
     );
 
-    // 4. 收到 MessageStop 但有块未收到 BlockStop 归类为 TransientTransport
+    // 4. 收到 MessageStop 但有块未收到 BlockStop 归类为 retryable: true
     let mut unclosed_acc = ResponseAccumulator::new();
     for ev in [
         ModelStreamEvent::BlockStart {
@@ -465,7 +449,7 @@ fn accumulator_handles_empty_tool_json_malformed_json_and_truncated_streams() {
         matches!(
             unclosed_err,
             CoreError::Provider {
-                recovery: ProviderRecoveryAction::TransientTransport,
+                retryable: true,
                 ..
             }
         ),
@@ -531,7 +515,7 @@ fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
     assert!(matches!(
         dup_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         }
     ));
@@ -555,7 +539,7 @@ fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
     assert!(matches!(
         mismatch_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         }
     ));
@@ -571,12 +555,12 @@ fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
     assert!(matches!(
         post_stop_err,
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         }
     ));
 
-    // 2. 未开启块的增量/闭合、已闭合后的增量与重复闭合均返回 Fatal
+    // 2. 未开启块的增量/闭合、已闭合后的增量与重复闭合均返回 retryable: false
     let mut frame_acc = ResponseAccumulator::new();
     assert!(matches!(
         frame_acc.push(&ModelStreamEvent::BlockDelta {
@@ -584,14 +568,14 @@ fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
             delta: StreamBlockDelta::Text("orphan".into()),
         }),
         Err(CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         })
     ));
     assert!(matches!(
         frame_acc.push(&ModelStreamEvent::BlockStop { index: 9 }),
         Err(CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         })
     ));
@@ -610,14 +594,14 @@ fn accumulator_rejects_protocol_frame_violations_as_non_retryable() {
             delta: StreamBlockDelta::Text("late".into()),
         }),
         Err(CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         })
     ));
     assert!(matches!(
         frame_acc.push(&ModelStreamEvent::BlockStop { index: 0 }),
         Err(CoreError::Provider {
-            recovery: ProviderRecoveryAction::Fatal,
+            retryable: false,
             ..
         })
     ));
@@ -1655,12 +1639,10 @@ fn propagates_provider_and_tool_errors_and_rejects_invalid_inputs_or_precancel()
         CoreError::Provider {
             code: Some("overloaded".into()),
             message: "upstream 529".into(),
-            recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
-            retry_after_ms: None,
+            retryable: true,
             status_code: Some(529),
         },
     )]))
-    .with_retry_policy(RetryPolicy::no_retry())
     .with_hooks(vec![Arc::clone(&prov_collector) as Arc<dyn Hook>]);
     let prov_err = block_on_with_timeout(
         prov_runtime.run_turn(
@@ -1692,12 +1674,10 @@ fn propagates_provider_and_tool_errors_and_rejects_invalid_inputs_or_precancel()
         Err(CoreError::Provider {
             code: Some("stream_error".into()),
             message: "mid-stream reset".into(),
-            recovery: ProviderRecoveryAction::TransientTransport,
-            retry_after_ms: None,
+            retryable: true,
             status_code: None,
         }),
     ]]))
-    .with_retry_policy(RetryPolicy::no_retry())
     .with_hooks(vec![Arc::clone(&mid_stream_collector) as Arc<dyn Hook>]);
     let mid_err = block_on_with_timeout(
         mid_stream_runtime.run_turn(
@@ -2288,8 +2268,7 @@ fn provider_error(message: &str) -> CoreError {
     CoreError::Provider {
         code: None,
         message: message.to_owned(),
-        recovery: ProviderRecoveryAction::TransientTransport,
-        retry_after_ms: None,
+        retryable: true,
         status_code: None,
     }
 }
@@ -2441,9 +2420,8 @@ fn derives_turn_seq_from_latest_user_and_generates_unique_run_ids_for_empty_inpu
         text_step("二"),
     ]);
     let storage = RecordingStorage::new();
-    let runtime = AgentRuntime::new(provider)
-        .with_retry_policy(RetryPolicy::no_retry())
-        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
 
     // 第 1 轮：User(seq 0) + Assistant(seq 1)
     run_sync(
@@ -2826,7 +2804,6 @@ fn failed_steps_write_single_best_effort_partial_trace_and_trace_write_failure_i
     let storage_b = RecordingStorage::new();
     let collector = EventCollectorHook::new();
     let runtime_b = AgentRuntime::new(stream_err)
-        .with_retry_policy(RetryPolicy::no_retry())
         .with_storage(Arc::clone(&storage_b) as Arc<dyn Storage>)
         .with_hooks(vec![Arc::clone(&collector) as Arc<dyn Hook>]);
     run_sync(
@@ -4810,16 +4787,14 @@ fn message_start_snapshot_model_survives_mid_stream_failure_and_completion() {
         Err(CoreError::Provider {
             code: Some("stream_disconnected".into()),
             message: "流中断".into(),
-            recovery: ProviderRecoveryAction::TransientTransport,
-            retry_after_ms: None,
+            retryable: true,
             status_code: None,
         }),
     ];
     let provider = ScriptedProvider::from_event_batches(vec![broken_stream]);
     let storage = RecordingStorage::new();
-    let runtime = AgentRuntime::new(provider)
-        .with_retry_policy(RetryPolicy::no_retry())
-        .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+    let runtime =
+        AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
     let req = TurnRequest::new("sess_snap_err", "claude-sonnet-4-5", vec![user_text("hi")]);
     let res = block_on_with_timeout(
         runtime.run_turn(req, CancelSource::new().token()),
@@ -5395,14 +5370,12 @@ fn model_stage_errors_freeze_model_duration_and_keep_ttft_boundary() {
             ScriptedProvider::from_steps(vec![ProviderStep::Error(CoreError::Provider {
                 code: Some("http_502".into()),
                 message: "网关错误".into(),
-                recovery: ProviderRecoveryAction::TransientTransport,
-                retry_after_ms: None,
+                retryable: true,
                 status_code: Some(502),
             })]);
         let storage = RecordingStorage::new();
-        let runtime = AgentRuntime::new(provider)
-            .with_retry_policy(RetryPolicy::no_retry())
-            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let runtime =
+            AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
         let res = block_on_with_timeout(
             runtime.run_turn(
                 TurnRequest::new(
@@ -5471,9 +5444,8 @@ fn model_stage_errors_freeze_model_duration_and_keep_ttft_boundary() {
             Ok(ModelStreamEvent::BlockStop { index: 0 }),
         ]]);
         let storage = RecordingStorage::new();
-        let runtime = AgentRuntime::new(provider)
-            .with_retry_policy(RetryPolicy::no_retry())
-            .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
+        let runtime =
+            AgentRuntime::new(provider).with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
         let res = block_on_with_timeout(
             runtime.run_turn(
                 TurnRequest::new(
@@ -6053,12 +6025,10 @@ fn run_finished_timestamp_tracks_aborted_step_and_step_boundary_cancel_traces() 
         code: Some("bad_gateway".into()),
         message: "502 bad gateway".into(),
         status_code: Some(502),
-        recovery: ProviderRecoveryAction::TransientTransport,
-        retry_after_ms: None,
+        retryable: true,
     })]]);
-    let runtime_b = AgentRuntime::new(provider_b)
-        .with_retry_policy(RetryPolicy::no_retry())
-        .with_storage(Arc::clone(&storage_b) as Arc<dyn Storage>);
+    let runtime_b =
+        AgentRuntime::new(provider_b).with_storage(Arc::clone(&storage_b) as Arc<dyn Storage>);
     let mut events_b = Vec::new();
     let _ = block_on_with_timeout(
         runtime_b.run_turn_with_sink(
@@ -6556,11 +6526,9 @@ fn record_turn_outcome_storage_failure_is_best_effort_and_preserves_original_out
                 code: Some("rate_limit".into()),
                 message: "upstream 429".into(),
                 status_code: Some(429),
-                recovery: ProviderRecoveryAction::RateLimitedOrOverloaded,
-                retry_after_ms: None,
+                retryable: true,
             },
         )]]))
-        .with_retry_policy(RetryPolicy::no_retry())
         .with_storage(Arc::clone(&storage) as Arc<dyn Storage>);
         let err = block_on_with_timeout(
             runtime.run_turn(

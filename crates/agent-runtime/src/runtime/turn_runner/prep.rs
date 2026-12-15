@@ -50,21 +50,16 @@ pub(super) struct TurnModelSnapshot {
 
 const SEND_CONFLICT_MESSAGE: &str = "连接配置在发起对话期间已变更，请重试";
 
-pub(super) struct ActiveTurnConfig {
-    pub(super) external_instructions_enabled: bool,
-    pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
-    pub(super) credentials: Arc<dyn CredentialStore>,
-    pub(super) model: TurnModelSnapshot,
-    pub(super) default_preset_id: Option<String>,
-}
-
 pub(super) struct ValidatedRunPrep {
     pub(super) existing_session_id: Option<String>,
     pub(super) new_session_workspace: Option<String>,
     pub(super) new_session_approval_mode: Option<ApprovalMode>,
     pub(super) requested_preset_id: Option<String>,
     pub(super) new_session_preset_id: Option<String>,
-    pub(super) config: ActiveTurnConfig,
+    pub(super) external_instructions_enabled: bool,
+    pub(super) terminal_shell: Option<TerminalShellPreferenceDto>,
+    pub(super) credentials: Arc<dyn CredentialStore>,
+    pub(super) model: TurnModelSnapshot,
     pub(super) new_attachments: Vec<UserAttachmentInput>,
     pub(super) explicit_skills: Vec<String>,
 }
@@ -93,7 +88,7 @@ pub(super) enum RunSessionTarget<'a> {
         preset_id: Option<String>,
     },
     Existing {
-        requested_preset_id: Option<String>,
+        requested_preset_id: Option<&'a str>,
     },
 }
 
@@ -111,50 +106,6 @@ pub(super) struct AssembledRunHooks {
 }
 
 impl ChatRuntime {
-    /// 统一读取当前服务商/偏好快照并验证凭据一致（`send_message` 与 `resume_session` 共用）。
-    pub(super) async fn load_active_turn_config(
-        &self,
-        has_new_attachments: bool,
-    ) -> Result<ActiveTurnConfig, IpcError> {
-        let providers_snapshot = self.config.providers_snapshot();
-        let settings_snapshot = self.config.settings_snapshot();
-        let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
-        if active.supports_vision == Some(false) && has_new_attachments {
-            return Err(IpcError::invalid_input(format!(
-                "当前模型 `{}` 不支持视觉输入，请切换至支持视觉的模型后再发送图片",
-                active.active_model
-            )));
-        }
-        let credentials = self
-            .load_verified_profile_credentials(
-                &active.active_profile.id,
-                &active.active_profile.name,
-                &active.active_profile.credential_key(),
-                &active.active_connection,
-                SEND_CONFLICT_MESSAGE,
-            )
-            .await?;
-        let reasoning_effort = self
-            .config
-            .runtime_reasoning_effort()
-            .map(ReasoningEffort::from);
-        let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
-        Ok(ActiveTurnConfig {
-            external_instructions_enabled: settings_snapshot.external_instructions_enabled,
-            terminal_shell: settings_snapshot.terminal_shell,
-            credentials,
-            default_preset_id: settings_snapshot.default_preset_id,
-            model: TurnModelSnapshot {
-                active,
-                reasoning_effort,
-                max_steps,
-                auto_compact_enabled: settings_snapshot.auto_compact_enabled,
-                auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
-                extended_prompt_cache_ttl: settings_snapshot.extended_prompt_cache_ttl,
-            },
-        })
-    }
-
     pub(super) async fn validate_send_inputs_and_profile(
         &self,
         input: &SendMessageInput,
@@ -209,19 +160,54 @@ impl ChatRuntime {
             None => None,
         };
 
-        let config = self
-            .load_active_turn_config(!new_attachments.is_empty())
+        // 仅各读取一次服务商配置与通用偏好快照并复用至凭据校验与运行构建，消除并发修改导致的错配。
+        let providers_snapshot = self.config.providers_snapshot();
+        let settings_snapshot = self.config.settings_snapshot();
+        let active = resolve_active_profile_and_model_from_store(&providers_snapshot)?;
+        if active.supports_vision == Some(false) && !new_attachments.is_empty() {
+            return Err(IpcError::invalid_input(format!(
+                "当前模型 `{}` 不支持视觉输入，请切换至支持视觉的模型后再发送图片",
+                active.active_model
+            )));
+        }
+
+        // 同步读取凭据、经写锁屏障复检连接一致并冻结本轮快照；缺失、冲突或故障时绝不建空会话、不占锁、不发流事件。
+        let credentials = self
+            .load_verified_profile_credentials(
+                &active.active_profile.id,
+                &active.active_profile.name,
+                &active.active_profile.credential_key(),
+                &active.active_connection,
+                SEND_CONFLICT_MESSAGE,
+            )
             .await?;
+
+        let reasoning_effort = self
+            .config
+            .runtime_reasoning_effort()
+            .map(ReasoningEffort::from);
+        let max_steps = settings_snapshot.max_steps.and_then(NonZeroU32::new);
+        let terminal_shell = settings_snapshot.terminal_shell;
         let new_session_preset_id = requested_preset_id
             .clone()
-            .or_else(|| config.default_preset_id.clone());
+            .or_else(|| settings_snapshot.default_preset_id.clone());
         Ok(ValidatedRunPrep {
             existing_session_id,
             new_session_workspace,
             new_session_approval_mode: input.approval_mode,
             requested_preset_id,
             new_session_preset_id,
-            config,
+            external_instructions_enabled: settings_snapshot.external_instructions_enabled,
+            terminal_shell,
+            credentials,
+            model: TurnModelSnapshot {
+                active,
+                reasoning_effort,
+                max_steps,
+                auto_compact_enabled: settings_snapshot.auto_compact_enabled,
+                auto_compact_threshold_percent: settings_snapshot.auto_compact_threshold_percent,
+                extended_prompt_cache_ttl: settings_snapshot.extended_prompt_cache_ttl,
+            },
             new_attachments,
             explicit_skills,
         })
@@ -348,8 +334,8 @@ impl ChatRuntime {
                             "会话 `{session_id}` 不存在"
                         )));
                     };
-                    if let Some(ref req_preset) = requested_preset_id
-                        && session.preset_id.as_deref() != Some(req_preset.as_str())
+                    if let Some(req_preset) = requested_preset_id
+                        && session.preset_id.as_deref() != Some(req_preset)
                     {
                         return Err(IpcError::invalid_input(
                             "已有会话不能在 send_message 中传入不同的 presetId，请调用 set_session_preset",

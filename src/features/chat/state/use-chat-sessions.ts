@@ -278,19 +278,6 @@ export function useChatSessions({
     return transcripts[sessionId]?.messages.filter((item) => item.role === "user").length ?? 0;
   }
 
-  function getResumeContext(sessionId: string): {
-    resumable: boolean;
-    error: IpcError | null;
-    messages: readonly ChatMessage[];
-  } {
-    const entry = transcripts[sessionId];
-    return {
-      resumable: Boolean(entry?.resumable),
-      error: entry?.error ?? null,
-      messages: entry?.messages ?? EMPTY_MESSAGES,
-    };
-  }
-
   const hasSessionMessages = useCallback(
     (sessionId: string): boolean => (transcripts[sessionId]?.messages.length ?? 0) > 0,
     [transcripts],
@@ -307,7 +294,6 @@ export function useChatSessions({
   const currentStreamCompactingTrigger = currentTranscript?.streamCompactingTrigger ?? null;
   const currentCompactionNotice = currentTranscript?.compactionNotice ?? null;
   const currentChatError = activeSessionId ? (currentTranscript?.error ?? null) : newSessionError;
-  const currentResumable = activeSessionId ? Boolean(currentTranscript?.resumable) : false;
   const currentDraft = drafts[activeSessionId ?? NEW_SESSION_DRAFT_KEY] ?? EMPTY_COMPOSER_DRAFT;
   const currentSessionSummary = activeSessionId
     ? sessions.find((item) => item.id === activeSessionId)
@@ -333,14 +319,12 @@ export function useChatSessions({
     currentStreamCompactingTrigger,
     currentCompactionNotice,
     currentChatError,
-    currentResumable,
     currentDraft,
     sessionTitle,
     isCurrentSessionLoading,
     ...transcriptActions,
     readDraft,
     countUserMessages,
-    getResumeContext,
     hasSessionMessages,
     startNewSession,
     selectSession,

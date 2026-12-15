@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::cancel::{CancelFuture, CancelToken};
 use crate::error::CoreError;
-use crate::ir::{ModelStreamEvent, RetryResolution, ToolOutput, ToolOutputDelta};
-use crate::run_control::{RetryWaitGuard, RunControlToken, SkipWaitFuture};
+use crate::ir::{ModelStreamEvent, ToolOutput, ToolOutputDelta};
 use crate::spi::{ModelStream, ProgressQueue, lock_queue};
 
 /// 在零 `unsafe` 前提下将任意 `Unpin` 异步操作与 `CancelToken` 竞速，
@@ -146,48 +145,5 @@ impl Future for NextStreamEvent<'_> {
             Poll::Ready(None) => Poll::Ready(Ok(None)),
             Poll::Pending => Poll::Pending,
         }
-    }
-}
-
-/// 在零 `unsafe` 前提下同时竞速退避休眠、分代跳过等待与取消信号（优先响应取消，其次跳过等待）。
-pub(super) fn race_retry_wait<F>(
-    control: &RunControlToken,
-    wait_guard: &RetryWaitGuard,
-    sleep: F,
-) -> RaceRetryWait<F>
-where
-    F: Future<Output = ()> + Unpin,
-{
-    RaceRetryWait {
-        cancel: control.cancelled(),
-        skip: wait_guard.skipped(),
-        sleep,
-    }
-}
-
-pub(super) struct RaceRetryWait<F> {
-    cancel: CancelFuture,
-    skip: SkipWaitFuture,
-    sleep: F,
-}
-
-impl<F> Future for RaceRetryWait<F>
-where
-    F: Future<Output = ()> + Unpin,
-{
-    type Output = RetryResolution;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if Pin::new(&mut this.cancel).poll(cx).is_ready() {
-            return Poll::Ready(RetryResolution::Cancelled);
-        }
-        if Pin::new(&mut this.skip).poll(cx).is_ready() {
-            return Poll::Ready(RetryResolution::SkippedWait);
-        }
-        if Pin::new(&mut this.sleep).poll(cx).is_ready() {
-            return Poll::Ready(RetryResolution::Triggered);
-        }
-        Poll::Pending
     }
 }

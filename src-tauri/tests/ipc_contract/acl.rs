@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use agent_runtime::{
     ApprovalMode, CancelRunAck, ChatRuntime, DefaultModelModeDto, DeleteSessionAck, ModelRefDto,
     PickedImageFilesDto, ReasoningEffortDto, ResolveApprovalAck, RuntimeStatusDto,
-    SecurityPolicyDto, SessionDetailDto, SessionSummaryDto, SkipRetryWaitAck, StartRunAck,
-    TerminalSessionDto, TerminalShellsDto, TerminalSnapshotDto, WorkspaceContentTrustDto,
+    SecurityPolicyDto, SessionDetailDto, SessionSummaryDto, StartRunAck, TerminalSessionDto,
+    TerminalShellsDto, TerminalSnapshotDto, WorkspaceContentTrustDto,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -169,7 +169,7 @@ fn all_window_and_plugin_acl_fixtures(
     fixtures
 }
 
-/// 全部 55 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
+/// 全部 53 项应用命令的表驱动 ACL 拒绝夹具（与 `config_contract::EXPECTED_COMMANDS` 精确对齐）。
 /// 每行格式：`命令名`（空对象）、`命令名|内层 input JSON` 或 `命令名|@顶层原始 JSON`。
 const ACL_COMMAND_TABLE: &str = r#"
 app_info
@@ -202,8 +202,6 @@ import_skill_directory|{"sourceDir":"/nonexistent/skill"}
 update_prompt_settings|{"defaultPresetId":null,"externalInstructionsEnabled":true,"extendedPromptCacheTtl":false}
 open_prompt_assets_dir|{"kind":"rules"}
 send_message|@{"input":{"sessionId":null,"content":"hi"},"onEvent":"__CHANNEL__:1"}
-resume_session|@{"input":{"sessionId":"s1"},"onEvent":"__CHANNEL__:4"}
-skip_retry_wait|{"sessionId":"s1"}
 cancel_run|{"sessionId":"s1"}
 list_sessions
 get_session_detail|{"sessionId":"s1"}
@@ -515,22 +513,6 @@ fn acl_allows_chat_session_approval_rewind_and_window_commands_from_main_local_o
             &main_window,
             "cancel_run",
             json!({ "sessionId": ack.session_id, "runId": ack.run_id }),
-        );
-        let skip_ack: SkipRetryWaitAck = invoke_ok_input(
-            &main_window,
-            "skip_retry_wait",
-            json!({ "sessionId": ack.session_id, "runId": "run-not-matching" }),
-        );
-        assert!(!skip_ack.accepted);
-        assert_invalid_input(&main_window, "skip_retry_wait", json!({ "sessionId": "  " }));
-        assert_eq!(
-            invoke_local_business_err_code(
-                &main_window,
-                "resume_session",
-                json!({ "input": { "sessionId": "non-existent-acl-session" }, "onEvent": "__CHANNEL__:5" }),
-            ),
-            "INVALID_INPUT",
-            "resume_session 应通过 ACL 并返回 INVALID_INPUT"
         );
 
         let sessions: Vec<SessionSummaryDto> =

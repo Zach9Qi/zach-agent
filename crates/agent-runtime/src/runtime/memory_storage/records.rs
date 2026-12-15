@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use agent_core::{
-    CompactionRecord, CoreError, RunOutcome, TraceAttemptRecord, TraceEntry, TraceToolRecord,
-    TurnOutcomeRecord, read_unpoisoned, sum_recorded_cost_micro_usd, write_unpoisoned,
+    CompactionRecord, CoreError, RunOutcome, TraceEntry, TraceToolRecord, TurnOutcomeRecord,
+    read_unpoisoned, sum_recorded_cost_micro_usd, write_unpoisoned,
 };
 
 use super::{InMemoryStorage, validate_non_empty_id};
@@ -28,17 +28,6 @@ fn redact_trace_entry(entry: &TraceEntry) -> TraceEntry {
             })
             .collect(),
         error: entry.error.as_deref().map(security_redact::redact_text),
-        attempts: entry
-            .attempts
-            .iter()
-            .map(|attempt| TraceAttemptRecord {
-                error_message: attempt
-                    .error_message
-                    .as_deref()
-                    .map(security_redact::redact_text),
-                ..attempt.clone()
-            })
-            .collect(),
         ..entry.clone()
     }
 }

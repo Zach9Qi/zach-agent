@@ -1741,182 +1741,33 @@ class GateTest(IsolatedGitTestCase):
         self.assertEqual(rc_fail, 1)
         self.assertIn("FAIL rs-clippy", buf_fail.getvalue())
 
-    def test_cargo_env_isolates_alt_target_per_worktree_and_wires_sccache(self):
+    def test_cargo_env_falls_back_to_shared_alt_target_when_exe_locked_on_windows(self):
         with tempfile.TemporaryDirectory() as tmp:
-            repo_a = Path(tmp) / "wt-a"
-            repo_b = Path(tmp) / "wt-b"
-            for repo in (repo_a, repo_b):
-                exe = repo / "target" / "debug" / "zach-agent.exe"
-                exe.parent.mkdir(parents=True)
-                exe.write_bytes(b"bin")
+            repo = Path(tmp)
+            exe = repo / "target" / "debug" / "zach-agent.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"bin")
             leaked = {"GIT_DIR": "/outer/.git", "GIT_INDEX_FILE": "/outer/.git/index"}
-            with mock.patch.object(core, "ROOT", repo_a), \
+            with mock.patch.object(core, "ROOT", repo), \
                     mock.patch.dict(hx.os.environ, leaked, clear=True), \
-                    mock.patch.object(hx.shutil, "which", return_value=None), \
                     mock.patch.object(Path, "open", side_effect=PermissionError("locked")):
-                env_a, alt_a = hx._cargo_env(is_windows=True)
-                env_a2, alt_a2 = hx._cargo_env(is_windows=True)
+                env, alt = hx._cargo_env(is_windows=True)
                 env_posix, alt_posix = hx._cargo_env(is_windows=False)
-            with mock.patch.object(core, "ROOT", repo_b), \
-                    mock.patch.dict(hx.os.environ, {}, clear=True), \
-                    mock.patch.object(hx.shutil, "which", return_value="/usr/bin/sccache"), \
-                    mock.patch.object(Path, "open", side_effect=PermissionError("locked")):
-                env_b, alt_b = hx._cargo_env(is_windows=True)
-            self.assertIsNotNone(alt_a)
-            self.assertIsNotNone(alt_b)
-            self.assertEqual(alt_a, alt_a2)
-            self.assertNotEqual(alt_a, alt_b, "不同 worktree 必须分配独立回退 target 防 .cargo-lock 踩踏")
-            self.assertRegex(alt_a.name, r"^zach-agent-alt-target-[0-9a-f]{8}$")
-            self.assertEqual(env_a["CARGO_TARGET_DIR"], str(alt_a))
-            self.assertNotIn("RUSTC_WRAPPER", env_a)
-            self.assertEqual(env_b["RUSTC_WRAPPER"], "/usr/bin/sccache")
+            self.assertIsNotNone(alt)
+            self.assertTrue(str(alt).endswith("zach-agent-alt-target"))
+            self.assertEqual(env["CARGO_TARGET_DIR"], str(alt))
             self.assertIsNone(alt_posix)
             self.assertNotIn("CARGO_TARGET_DIR", env_posix)
             for key in leaked:
-                self.assertNotIn(key, env_a)
+                self.assertNotIn(key, env)
                 self.assertNotIn(key, env_posix)
 
-            # 已有显式 CARGO_TARGET_DIR 与 RUSTC_WRAPPER（含空串禁用）时不覆盖
-            with mock.patch.object(core, "ROOT", repo_a), \
-                    mock.patch.object(hx.shutil, "which", return_value="/usr/bin/sccache"), \
-                    mock.patch.dict(hx.os.environ, {"CARGO_TARGET_DIR": "/custom/target", "RUSTC_WRAPPER": ""}, clear=True):
+            # 已有显式 CARGO_TARGET_DIR 时不覆盖
+            with mock.patch.object(core, "ROOT", repo), \
+                    mock.patch.dict(hx.os.environ, {"CARGO_TARGET_DIR": "/custom/target"}, clear=True):
                 env2, alt2 = hx._cargo_env(is_windows=True)
             self.assertIsNone(alt2)
             self.assertEqual(env2["CARGO_TARGET_DIR"], "/custom/target")
-            self.assertEqual(env2["RUSTC_WRAPPER"], "")
-
-    def test_heavy_gate_lock_serializes_across_processes_and_supports_no_wait(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo, _ = clone_initial_git_repo(Path(tmp))
-            cdir = repo / ".git"
-            lock_file = cdir / "hx-heavy.lock"
-            fe_change = {"src/App.tsx": {"status": "M", "added": [], "removed": []}}
-
-            # 1) 另一个进程持有重算锁时，--no-wait 必须立刻返回 75 并打印持有者，而 --fast 不受阻
-            holder_code = (
-                "import sys, time\n"
-                "from pathlib import Path\n"
-                f"sys.path.insert(0, {str(ROOT / 'harness' / 'bin')!r})\n"
-                "from lib import core\n"
-                "with core.file_lock(Path(sys.argv[1]), 'task/T-166 pid=999 root=wt-166'):\n"
-                "    print('READY', flush=True)\n"
-                "    sys.stdin.readline()\n"
-            )
-            with subprocess.Popen(
-                [sys.executable, "-c", holder_code, str(lock_file)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8",
-            ) as proc:
-                try:
-                    assert proc.stdout is not None and proc.stdin is not None
-                    self.assertEqual(proc.stdout.readline().strip(), "READY")
-                    with mock.patch.object(core, "ROOT", repo), \
-                            mock.patch.object(core, "changes", return_value=fe_change), \
-                            mock.patch.object(hx, "_staged_paths", return_value=["src/App.tsx"]), \
-                            mock.patch.object(hx.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
-                            mock.patch.object(hx, "cmd_check", return_value=0):
-                        buf_nw = io.StringIO()
-                        with contextlib.redirect_stdout(buf_nw):
-                            rc_nw = hx.main(["gate", "--no-wait"])
-                        self.assertEqual(rc_nw, 75, buf_nw.getvalue())
-                        self.assertIn("task/T-166 pid=999 root=wt-166", buf_nw.getvalue())
-
-                        # --fast 仅跑静态检查，不等待重算锁
-                        buf_fast = io.StringIO()
-                        with contextlib.redirect_stdout(buf_fast):
-                            rc_fast = hx.main(["gate", "--staged", "--fast"])
-                        self.assertEqual(rc_fast, 0, buf_fast.getvalue())
-
-                    # 2) 默认阻塞等待模式：后台释放后排队方收到 on_wait 通知并成功拿到锁
-                    waited: list[str] = []
-
-                    def release_later() -> None:
-                        import time
-
-                        time.sleep(0.08)
-                        assert proc.stdin is not None
-                        proc.stdin.write("\n")
-                        proc.stdin.flush()
-
-                    import threading
-
-                    t = threading.Thread(target=release_later)
-                    t.start()
-                    with core.file_lock(lock_file, "short-owner", poll_interval=0.02, on_wait=waited.append):
-                        pass
-                    t.join(timeout=5)
-                    proc.wait(timeout=10)
-                    self.assertEqual(waited, ["task/T-166 pid=999 root=wt-166"])
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait(timeout=5)
-
-            # 释放锁后文件内容被干净截断为新 owner，不残留旧尾部脏字节
-            self.assertEqual(lock_file.read_bytes(), b" short-owner\n")
-
-            # 3) 同进程树重入同一锁路径不死锁（如 hx gate 派生 harness-test 调用 hx gate），不同仓库仍互斥并恢复原值
-            prev_env = os.environ.get(hx._HEAVY_LOCK_ENV)
-            with mock.patch.object(core, "ROOT", repo):
-                with hx._heavy_gate_lock():
-                    self.assertEqual(
-                        os.environ.get(hx._HEAVY_LOCK_ENV),
-                        os.path.normcase(str(lock_file.resolve())),
-                    )
-                    with hx._heavy_gate_lock(no_wait=True):
-                        pass
-            self.assertEqual(os.environ.get(hx._HEAVY_LOCK_ENV), prev_env)
-
-    def test_setup_prep_worktree_node_modules_links_matching_lock_and_skips_mismatch(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            repo, _ = clone_initial_git_repo(base / "main")
-            shutil.copyfile(ROOT / ".gitignore", repo / ".gitignore")
-            (repo / "bun.lock").write_text("lock-v1\n", encoding="utf-8")
-            (repo / "node_modules" / "demo-pkg").mkdir(parents=True)
-            (repo / "node_modules" / "demo-pkg" / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
-            subprocess.run(["git", "add", ".gitignore", "bun.lock"], cwd=repo, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "chore: 添加 .gitignore 与 bun.lock"], cwd=repo, check=True, capture_output=True)
-
-            # 1) 主检出执行不做任何修改
-            with mock.patch.object(core, "ROOT", repo):
-                buf_main = io.StringIO()
-                with contextlib.redirect_stdout(buf_main):
-                    hx._prep_worktree_node_modules()
-            self.assertEqual(buf_main.getvalue(), "")
-
-            # 2) linked worktree 锁文件一致：自动联接主检出 node_modules，且 .gitignore 必须忽略联接/符号链接
-            wt_ok = base / "wt-ok"
-            subprocess.run(["git", "worktree", "add", "-b", "task/T-201", str(wt_ok)], cwd=repo, check=True, capture_output=True)
-            wt_nm = wt_ok / "node_modules"
-            try:
-                with mock.patch.object(core, "ROOT", wt_ok):
-                    buf_ok = io.StringIO()
-                    with contextlib.redirect_stdout(buf_ok):
-                        hx._prep_worktree_node_modules()
-                    st = subprocess.run(
-                        ["git", "status", "--porcelain"], cwd=wt_ok, check=True, capture_output=True, text=True,
-                    )
-                    self.assertEqual(st.stdout.strip(), "", f"node_modules 联接不应污染 git status：{st.stdout!r}")
-                    self.assertNotIn("node_modules", core.changes("HEAD"))
-                self.assertIn("已联接主检出 node_modules", buf_ok.getvalue())
-                self.assertTrue((wt_nm / "demo-pkg" / "index.js").is_file())
-            finally:
-                if wt_nm.is_symlink():
-                    wt_nm.unlink()
-                elif os.path.lexists(wt_nm):
-                    os.rmdir(wt_nm)
-
-            # 3) linked worktree 锁文件不一致：跳过联接并提示运行 bun install
-            wt_diff = base / "wt-diff"
-            subprocess.run(["git", "worktree", "add", "-b", "task/T-202", str(wt_diff)], cwd=repo, check=True, capture_output=True)
-            (wt_diff / "bun.lock").write_text("lock-v2-changed\n", encoding="utf-8")
-            with mock.patch.object(core, "ROOT", wt_diff):
-                buf_diff = io.StringIO()
-                with contextlib.redirect_stdout(buf_diff):
-                    hx._prep_worktree_node_modules()
-            self.assertIn("bun.lock 与主检出不一致", buf_diff.getvalue())
-            self.assertFalse((wt_diff / "node_modules").exists())
 
     def test_hx_has_no_state_machine_commands(self):
         for cmd in ("task", "log", "review", "loop", "verify", "boot", "archive", "stats", "ci-gate", "sync-specs", "worktree"):

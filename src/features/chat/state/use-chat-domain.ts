@@ -286,7 +286,6 @@ export function useChatDomain({
     newSessionViewId: chatSessions.newSessionViewId,
     readDraft: chatSessions.readDraft,
     countUserMessages: chatSessions.countUserMessages,
-    getResumeContext: chatSessions.getResumeContext,
     activeModel,
     isWorkspaceSaving: workspace.isWorkspaceSaving,
     getPendingNewWorkspace: workspace.getPendingNewWorkspace,
@@ -450,13 +449,10 @@ export function useChatDomain({
     messages: chatSessions.currentMessages,
     draft: chatSessions.currentDraft,
     isStreaming: runner.currentIsStreaming,
-    resumable: chatSessions.currentResumable,
     error: chatSessions.currentChatError,
     onDraftChange: chatSessions.handleDraftChange,
     onSend: handleComposerSubmit,
     onStop: runner.handleStop,
-    onResumeSession: runner.handleResume,
-    onSkipRetryWait: runner.handleSkipRetryWait,
     focusComposerSignal: rewind.focusComposerSignal,
   };
 

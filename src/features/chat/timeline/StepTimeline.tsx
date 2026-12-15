@@ -10,7 +10,6 @@ import { memo, useId, useMemo, useState } from "react";
 
 import { cn } from "@/lib/cn";
 import { formatDuration, formatExactDuration, formatLiveDuration } from "@/lib/format";
-import { Button } from "@/lib/ui/button";
 import { Collapse } from "@/lib/ui/collapse";
 import type { TokenUsageDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, Platform } from "@/types/ipc-common";
@@ -58,11 +57,6 @@ function inferTimelineStatus(steps: readonly TimelineStep[], running: boolean): 
   return "completed";
 }
 
-export interface StepRetryControl {
-  onSkipRetryWait?: () => void;
-  onStop?: () => void;
-}
-
 export interface StepTimelineProps {
   steps: readonly TimelineStep[];
   summary: string;
@@ -77,7 +71,6 @@ export interface StepTimelineProps {
   approvalsByStepId?: ReadonlyMap<string, readonly ApprovalCardItem[]>;
   latestPendingApprovalKey?: string | null;
   alertError?: string | undefined;
-  retryControl?: StepRetryControl | undefined;
   onResolveApproval?: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
@@ -95,18 +88,13 @@ export const StepTimeline = memo(function StepTimeline({
   approvalsByStepId,
   latestPendingApprovalKey = null,
   alertError,
-  retryControl,
   onResolveApproval = NOOP_APPROVAL,
 }: StepTimelineProps) {
   const effectiveStatus = status ?? inferTimelineStatus(steps, running);
   const isRunning = effectiveStatus === "streaming";
-  const activeRetryWait = isRunning
-    ? steps.findLast((step) => step.status === "running" && step.retryWait !== undefined)?.retryWait
-    : undefined;
   const outerAutoOpen = effectiveStatus !== "completed";
   const outerLockedOpen =
     hasPendingApproval ||
-    activeRetryWait !== undefined ||
     steps.some((step) => (approvalsByStepId?.get(step.id) ?? []).some(isPendingApproval));
   const [outerManualOpen, setOuterManualOpen] = useState<boolean | null>(null);
   const effectiveOuterOpen = outerLockedOpen || (outerManualOpen ?? outerAutoOpen);
@@ -308,46 +296,6 @@ export const StepTimeline = memo(function StepTimeline({
         )}
       </div>
       <Collapse open={effectiveOuterOpen} id={listId}>
-        {activeRetryWait && (
-          <div
-            data-timeline-retry-wait
-            role="status"
-            className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-sm bg-warning-soft px-3 py-2 text-ui text-warning"
-          >
-            <div className="flex min-w-0 flex-1 items-start gap-2">
-              <Clock
-                size={14}
-                strokeWidth={1.6}
-                aria-hidden
-                className="mt-0.5 shrink-0 text-warning"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-meta font-medium text-warning tabular-nums">
-                  {`等待重试 · 第 ${Math.min(activeRetryWait.attemptIndex + 1, activeRetryWait.maxAttempts)}/${activeRetryWait.maxAttempts} 次尝试${activeRetryWait.delayMs > 0 ? ` · ${formatDuration(activeRetryWait.delayMs)}` : ""}`}
-                </p>
-                {activeRetryWait.reason.trim() !== "" && (
-                  <p className="mt-0.5 break-words text-meta text-warning">
-                    {activeRetryWait.reason}
-                  </p>
-                )}
-              </div>
-            </div>
-            {(retryControl?.onSkipRetryWait || retryControl?.onStop) && (
-              <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                {retryControl.onSkipRetryWait && (
-                  <Button variant="outline" size="sm" onClick={retryControl.onSkipRetryWait}>
-                    立即重试
-                  </Button>
-                )}
-                {retryControl.onStop && (
-                  <Button variant="plain" size="sm" onClick={retryControl.onStop}>
-                    停止
-                  </Button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
         {effectiveViewMode === "process" ? (
           <ProcessStream
             steps={steps}

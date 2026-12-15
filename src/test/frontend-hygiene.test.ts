@@ -797,7 +797,6 @@ const EXPECTED_TAURI_COMMANDS = [
   "refresh_provider_models",
   "rename_session",
   "resolve_approval",
-  "resume_session",
   "revoke_workspace_trust",
   "rewind_session",
   "save_image",
@@ -817,7 +816,6 @@ const EXPECTED_TAURI_COMMANDS = [
   "set_session_workspace",
   "set_terminal_shell",
   "set_workspace_content_trust",
-  "skip_retry_wait",
   "sync_provider_models",
   "terminal_attach",
   "terminal_close",
@@ -862,9 +860,6 @@ const INPUT_CONTRACT_EXPECTATIONS: readonly FieldExpectation[] = [
   { typeName: "SaveImageInput", field: "suggestedName", optional: true, nullable: true },
   { typeName: "SetWorkspaceContentTrustInput", field: "workspaceRoot", optional: false, nullable: false },
   { typeName: "SetWorkspaceContentTrustInput", field: "decision", optional: false, nullable: false },
-  { typeName: "ResumeSessionInput", field: "sessionId", optional: false, nullable: false },
-  { typeName: "SkipRetryWaitInput", field: "sessionId", optional: false, nullable: false },
-  { typeName: "SkipRetryWaitInput", field: "runId", optional: true, nullable: false },
 ];
 
 function isTsNullType(node: ts.TypeNode | undefined): boolean {

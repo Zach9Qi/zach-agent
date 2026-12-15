@@ -6,18 +6,14 @@ use std::future::poll_fn;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use agent_core::{
-    CancelToken, CoreError, ModelStreamEvent, ProviderRecoveryAction, SecretString,
-    ignore_cleanup_err,
-};
+use agent_core::{CancelToken, CoreError, ModelStreamEvent, SecretString, ignore_cleanup_err};
 use bytes::Bytes;
 use futures_core::Stream;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use crate::DEFAULT_STREAM_CHANNEL_CAPACITY;
-use crate::error::{map_transport_error, stream_idle_timeout_error};
-use crate::http::StreamTimeoutConfig;
+use crate::error::map_transport_error;
 
 /// 单帧已组装完成的 SSE 事件（不含帧尾空行）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,8 +175,7 @@ pub fn invalid_utf8_error(provider_label: &str) -> CoreError {
     CoreError::Provider {
         code: Some("invalid_utf8".into()),
         message: format!("{provider_label} SSE 帧包含非法 UTF-8 字节"),
-        recovery: ProviderRecoveryAction::Fatal,
-        retry_after_ms: None,
+        retryable: false,
         status_code: None,
     }
 }
@@ -191,20 +186,18 @@ pub fn invalid_sse_json_error(provider_label: &str, err: &serde_json::Error) -> 
     CoreError::Provider {
         code: Some("invalid_sse_json".into()),
         message: format!("解析 {provider_label} SSE JSON 负载失败: {err}"),
-        recovery: ProviderRecoveryAction::Fatal,
-        retry_after_ms: None,
+        retryable: false,
         status_code: None,
     }
 }
 
-/// 构造 SSE 未收到终止信号即断流错误（瞬态传输可重试）。
+/// 构造 SSE 未收到终止信号即断流错误（可重试）。
 #[must_use]
 pub fn stream_disconnected_error(message: impl Into<String>) -> CoreError {
     CoreError::Provider {
         code: Some("stream_disconnected".into()),
         message: message.into(),
-        recovery: ProviderRecoveryAction::TransientTransport,
-        retry_after_ms: None,
+        retryable: true,
         status_code: None,
     }
 }
@@ -227,18 +220,16 @@ pub trait SseEventDecoder: Send + 'static {
     );
 }
 
-/// 启动后台 SSE 读取任务并返回带 `Drop` 任务中止、三阶段超时与 `active_secret` 透传擦除的事件流。
+/// 启动后台 SSE 读取任务并返回带 `Drop` 任务中止与 `active_secret` 透传擦除的事件流。
 #[must_use]
 pub fn spawn_sse_stream<D: SseEventDecoder>(
     response: reqwest::Response,
-    timeouts: StreamTimeoutConfig,
     cancel: CancelToken,
     active_secret: Option<SecretString>,
     decoder: D,
 ) -> ChannelEventStream {
     spawn_sse_byte_stream(
         response.bytes_stream(),
-        timeouts,
         cancel,
         active_secret,
         decoder,
@@ -248,11 +239,10 @@ pub fn spawn_sse_stream<D: SseEventDecoder>(
 
 fn spawn_sse_byte_stream<D, S, E>(
     byte_stream: S,
-    timeouts: StreamTimeoutConfig,
     cancel: CancelToken,
     active_secret: Option<SecretString>,
     mut decoder: D,
-    map_err: fn(&E, ProviderRecoveryAction, Option<&SecretString>) -> CoreError,
+    map_err: fn(&E, bool, Option<&SecretString>) -> CoreError,
 ) -> ChannelEventStream
 where
     D: SseEventDecoder,
@@ -265,8 +255,6 @@ where
     let handle = tokio::spawn(async move {
         let mut byte_stream = Box::pin(byte_stream);
         let mut queue = VecDeque::new();
-        let mut received_first_event = false;
-        let mut current_deadline = tokio::time::Instant::now() + timeouts.first_event;
 
         loop {
             let next_chunk = tokio::select! {
@@ -280,29 +268,12 @@ where
                     drop(byte_stream);
                     return;
                 }
-                () = tokio::time::sleep_until(current_deadline) => {
-                    drop(byte_stream);
-                    let msg = if received_first_event {
-                        format!(
-                            "上游 SSE 响应流空闲超过 {} ms",
-                            timeouts.idle.as_millis()
-                        )
-                    } else {
-                        format!(
-                            "等待上游首个 SSE 事件（TTFB）超过 {} ms",
-                            timeouts.first_event.as_millis()
-                        )
-                    };
-                    let _ = send_event(&tx, &cancel_task, Err(stream_idle_timeout_error(msg))).await;
-                    return;
-                }
                 chunk = poll_fn(|cx| byte_stream.as_mut().poll_next(cx)) => chunk,
             };
 
             match next_chunk {
                 Some(Ok(chunk)) => {
                     decoder.push_bytes(&chunk, active_secret.as_ref(), &mut queue);
-                    let produced_event = !queue.is_empty();
                     while let Some(item) = queue.pop_front() {
                         let stop_after =
                             item.is_err() || matches!(item, Ok(ModelStreamEvent::MessageStop));
@@ -315,24 +286,13 @@ where
                             return;
                         }
                     }
-                    if produced_event {
-                        received_first_event = true;
-                        current_deadline = tokio::time::Instant::now() + timeouts.idle;
-                    } else if received_first_event && !chunk.is_empty() {
-                        // 首事件到达后收到心跳注释或大帧分片字节时顺延空闲窗口；首事件前仅在真实解码出事件后离开 TTFB 阶段。
-                        current_deadline = tokio::time::Instant::now() + timeouts.idle;
-                    }
                 }
                 Some(Err(err)) => {
                     drop(byte_stream);
                     let mapped = if cancel_task.is_cancelled() {
                         CoreError::Cancelled
                     } else {
-                        map_err(
-                            &err,
-                            ProviderRecoveryAction::TransientTransport,
-                            active_secret.as_ref(),
-                        )
+                        map_err(&err, true, active_secret.as_ref())
                     };
                     let _ = send_event(&tx, &cancel_task, Err(mapped)).await;
                     return;
@@ -437,9 +397,7 @@ mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    use agent_core::{
-        CancelSource, CoreError, ModelStreamEvent, ProviderRecoveryAction, SecretString,
-    };
+    use agent_core::{CancelSource, CoreError, ModelStreamEvent, SecretString};
     use bytes::Bytes;
     use futures_core::Stream;
 
@@ -447,7 +405,6 @@ mod tests {
         InvalidUtf8Error, SseEventDecoder, SseFrame, SseLineFramer, spawn_sse_byte_stream,
     };
     use crate::error::redact_message;
-    use crate::http::StreamTimeoutConfig;
 
     #[test]
     fn framer_splits_crlf_multibyte_utf8_and_drops_truncated_utf8_at_eof() {
@@ -532,14 +489,13 @@ mod tests {
 
     fn map_stub_err(
         err: &StubErr,
-        recovery: ProviderRecoveryAction,
+        retryable: bool,
         active_secret: Option<&SecretString>,
     ) -> CoreError {
         CoreError::Provider {
             code: Some("transport_error".into()),
             message: redact_message(&err.0, active_secret),
-            recovery,
-            retry_after_ms: None,
+            retryable,
             status_code: None,
         }
     }
@@ -558,7 +514,6 @@ mod tests {
 
         let mut stream = Box::pin(spawn_sse_byte_stream(
             stub,
-            StreamTimeoutConfig::default(),
             CancelSource::new().token(),
             Some(SecretString::new(secret)),
             NoopDecoder,
@@ -582,7 +537,7 @@ mod tests {
             err,
             CoreError::Provider {
                 code: Some(ref c),
-                recovery: ProviderRecoveryAction::TransientTransport,
+                retryable: true,
                 ..
             } if c == "transport_error"
         ));

@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use agent_core::{
     AgentRuntime, BoxFuture, CancelSource, ContentBlock, CoreError, CredentialStore, Message,
-    ModelProvider, ModelRequest, ProtocolKind, ProviderRecoveryAction, ReasoningConfig,
-    ReasoningEffort, ReasoningOpaque, ResponseAccumulator, Role, RunOutcome, StopReason,
-    SystemPrompt, Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultContent,
-    TurnRequest,
+    ModelProvider, ModelRequest, ProtocolKind, ReasoningConfig, ReasoningEffort, ReasoningOpaque,
+    ResponseAccumulator, Role, RunOutcome, StopReason, SystemPrompt, Tool, ToolCallContext,
+    ToolDefinition, ToolOutput, ToolResultContent, TurnRequest,
 };
 use provider_anthropic::{ANTHROPIC_VERSION, AnthropicConfig, AnthropicProvider, AuthMode};
 use provider_common::test_support::{
@@ -291,7 +290,7 @@ async fn mid_stream_disconnect_returns_error_without_silent_retry() {
     assert!(matches!(
         saw_error.expect("未发送 message_stop 断连必须返回错误"),
         CoreError::Provider {
-            recovery: ProviderRecoveryAction::TransientTransport,
+            retryable: true,
             ..
         }
     ));
@@ -342,12 +341,11 @@ async fn unsupported_effort_http_400_returns_provider_error_without_retry() {
         CoreError::Provider {
             code,
             message,
-            recovery,
+            retryable,
             status_code,
-            ..
         } => {
             assert_eq!(status_code, Some(400));
-            assert_eq!(recovery, ProviderRecoveryAction::Fatal);
+            assert!(!retryable);
             assert_eq!(code.as_deref(), Some("invalid_request_error"));
             assert!(message.contains("does not support effort level xhigh"));
         }

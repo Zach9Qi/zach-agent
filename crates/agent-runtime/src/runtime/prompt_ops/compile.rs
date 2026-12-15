@@ -151,7 +151,7 @@ impl ChatRuntime {
         let skill_bundle = SkillRuntimeBundle::new(
             compiled.skills.clone(),
             initial_active_skill_ids.clone(),
-            compiled.turn_context.explicit_skills.clone(),
+            skill_source.explicit_skills.to_vec(),
         );
         let skill_tools = skill_bundle.tools();
         let skill_tool_names: HashSet<String> =
