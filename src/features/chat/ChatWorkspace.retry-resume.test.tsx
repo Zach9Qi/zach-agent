@@ -54,9 +54,11 @@ afterEach(() => {
 function LiveChatHarness({
   activeModel = "claude-sonnet-4-5",
   onOpenSettings = vi.fn(),
+  onExposeResume,
 }: {
   activeModel?: string;
   onOpenSettings?: (tab?: SettingsTabId) => void;
+  onExposeResume?: (fn: () => void) => void;
 }) {
   const domain = useChatDomain({
     isDesktop: true,
@@ -66,6 +68,7 @@ function LiveChatHarness({
     onRunStarted: vi.fn(),
     onWorkspaceTrustGranted: vi.fn(),
   });
+  onExposeResume?.(() => domain.viewModel.conversation.onResumeSession?.());
   return (
     <ChatWorkspace
       sessionKey={domain.viewModel.sessionKey}
@@ -85,15 +88,15 @@ function LiveChatHarness({
 }
 
 function makeSession(id: string, title = "测试会话"): SessionSummaryDto {
-  return {
-    id,
-    title,
-    model: "claude-sonnet-4-5",
-    approvalMode: "auto_edit",
-    createdAtMs: 1_700_000_000_000,
-    updatedAtMs: 1_700_000_000_100,
-    isActive: false,
-  };
+  return { id, title, model: "claude-sonnet-4-5", approvalMode: "auto_edit", createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_100, isActive: false };
+}
+
+function emitCompletedResume(core: TauriMockCore, sessionId: string, runId: string, delta: string) {
+  core.emit(runId, { sessionId, runId, seq: 1, type: "run_started" });
+  core.emit(runId, { sessionId, runId, seq: 2, type: "step_started", stepIndex: 1, model: "claude-opus-4-1" });
+  core.emit(runId, { sessionId, runId, seq: 3, type: "text_delta", stepIndex: 1, blockIndex: 0, delta });
+  core.emit(runId, { sessionId, runId, seq: 4, type: "step_finished", stepIndex: 1, durationMs: 90, usage: { inputTokens: 12, outputTokens: 6 } });
+  core.emit(runId, { sessionId, runId, seq: 5, type: "run_finished", outcome: "completed", usage: { inputTokens: 12, outputTokens: 6 }, finishedAtMs: 1_700_000_001_000 });
 }
 
 describe("T-168 重试等待态、断流清残字、四类续跑与鉴权/计费分流", () => {
@@ -251,27 +254,7 @@ describe("T-168 重试等待态、断流清残字、四类续跑与鉴权/计费
     expect(screen.getAllByText("分析日志")).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "复制消息" })).toHaveLength(1);
 
-    core.emit("run-2", { sessionId: "sess-1", runId: "run-2", seq: 1, type: "run_started" });
-    core.emit("run-2", { sessionId: "sess-1", runId: "run-2", seq: 2, type: "step_started", stepIndex: 1, model: "claude-opus-4-1" });
-    core.emit("run-2", { sessionId: "sess-1", runId: "run-2", seq: 3, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "切模型接力成功" });
-    core.emit("run-2", {
-      sessionId: "sess-1",
-      runId: "run-2",
-      seq: 4,
-      type: "step_finished",
-      stepIndex: 1,
-      durationMs: 90,
-      usage: { inputTokens: 12, outputTokens: 6 },
-    });
-    core.emit("run-2", {
-      sessionId: "sess-1",
-      runId: "run-2",
-      seq: 5,
-      type: "run_finished",
-      outcome: "completed",
-      usage: { inputTokens: 12, outputTokens: 6 },
-      finishedAtMs: 1_700_000_000_900,
-    });
+    emitCompletedResume(core, "sess-1", "run-2", "切模型接力成功");
 
     await waitFor(() => expect(screen.getByText("切模型接力成功")).toBeInTheDocument());
     expect(screen.getAllByRole("button", { name: "复制消息" })).toHaveLength(1);
@@ -328,34 +311,14 @@ describe("T-168 重试等待态、断流清残字、四类续跑与鉴权/计费
     expect(screen.getAllByRole("button", { name: "复制消息" })).toHaveLength(1);
 
     // 续跑正常完成，resumable 归零，不再展示「重试 / 继续」
-    core.emit("run-1", { sessionId: "sess-r", runId: "run-1", seq: 1, type: "run_started" });
-    core.emit("run-1", { sessionId: "sess-r", runId: "run-1", seq: 2, type: "step_started", stepIndex: 1, model: "claude-opus-4-1" });
-    core.emit("run-1", { sessionId: "sess-r", runId: "run-1", seq: 3, type: "text_delta", stepIndex: 1, blockIndex: 0, delta: "接力完成" });
-    core.emit("run-1", {
-      sessionId: "sess-r",
-      runId: "run-1",
-      seq: 4,
-      type: "step_finished",
-      stepIndex: 1,
-      durationMs: 100,
-      usage: { inputTokens: 10, outputTokens: 5 },
-    });
-    core.emit("run-1", {
-      sessionId: "sess-r",
-      runId: "run-1",
-      seq: 5,
-      type: "run_finished",
-      outcome: "completed",
-      usage: { inputTokens: 10, outputTokens: 5 },
-      finishedAtMs: 1_700_000_001_000,
-    });
+    emitCompletedResume(core, "sess-r", "run-1", "接力完成");
 
     await waitFor(() => expect(screen.getByText("接力完成")).toBeInTheDocument());
     expect(screen.getAllByRole("button", { name: "复制消息" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "重试 / 继续" })).toBeNull();
   });
 
-  it("auth / billing 与缺失凭据错误仅呈现「前往设置」，绝不呈现「重试 / 继续」", async () => {
+  it("auth / billing 与缺失凭据错误仅呈现「前往设置」，瞬态限流错误展示「重试 / 继续」并真实触发续跑回调", async () => {
     const user = userEvent.setup({ delay: null });
     for (const error of [
       { code: "PROVIDER_ERROR", message: "Invalid API key", retryable: false, category: "auth" } satisfies IpcError,
@@ -365,67 +328,95 @@ describe("T-168 重试等待态、断流清残字、四类续跑与鉴权/计费
     ]) {
       const onOpenSettings = vi.fn();
       const onResumeSession = vi.fn();
-      const { unmount } = render(
-        <ChatWorkspace
-          isDesktop
-          onOpenSettings={onOpenSettings}
-          runtime={{ status: readyStatus, loading: false, error: null }}
-          conversation={{
-            sessionId: "sess-err",
-            messages: [
-              { id: "u-1", role: "user", content: "你好" },
-              {
-                id: "a-1",
-                role: "assistant",
-                content: "",
-                status: "failed",
-                error,
-                steps: [
-                  {
-                    id: "run-1:step:0",
-                    stepIndex: 0,
-                    status: "failed",
-                    error: error.message,
-                    toolCalls: [],
-                  },
-                ],
-              },
-            ],
-            draft: { commandId: null, text: "" },
-            isStreaming: false,
-            resumable: true,
+      const { unmount } = renderWorkspace({
+        sessionId: "sess-err",
+        resumable: true,
+        chatError: error,
+        onOpenSettings,
+        onResumeSession,
+        messages: [
+          { id: "u-1", role: "user", content: "你好" },
+          {
+            id: "a-1",
+            role: "assistant",
+            content: "",
+            status: "failed",
             error,
-            onDraftChange: vi.fn(),
-            onSend: vi.fn(),
-            onStop: vi.fn(),
-            onResumeSession,
-          }}
-        />,
-      );
-
+            steps: [{ id: "run-1:step:0", stepIndex: 0, status: "failed", error: error.message, toolCalls: [] }],
+          },
+        ],
+      });
       expect(screen.queryByRole("button", { name: "重试 / 继续" })).toBeNull();
-      const settingsBtn = screen.getByRole("button", { name: "前往设置" });
-      await user.click(settingsBtn);
+      await user.click(screen.getByRole("button", { name: "前往设置" }));
       expect(onOpenSettings).toHaveBeenCalledWith("providers");
       expect(onResumeSession).not.toHaveBeenCalled();
       unmount();
     }
 
-    // 瞬态/限流类错误则呈现「重试 / 继续」并附可切换模型提示
     const onResume = vi.fn();
     renderWorkspace({
-      chatError: {
-        code: "PROVIDER_ERROR",
-        message: "Rate limit exceeded",
-        retryable: true,
-        category: "rate_limited",
-      },
+      sessionId: "sess-rl",
+      resumable: true,
+      onResumeSession: onResume,
+      chatError: { code: "PROVIDER_ERROR", message: "Rate limit exceeded", retryable: true, category: "rate_limited" },
       messages: [
         { id: "u-1", role: "user", content: "继续" },
         { id: "a-1", role: "assistant", content: "", status: "failed" },
       ],
     });
     expect(screen.getByRole("alert")).toHaveTextContent(/可切换模型后继续/);
-    expect(onResume).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "重试 / 继续" }));
+    expect(onResume).toHaveBeenCalledOnce();
+  });
+
+  it("权威 resumable=false（含 CONFLICT 刷新后）隐藏「重试 / 继续」且阻断 resume_session 调用", async () => {
+    const user = userEvent.setup({ delay: null });
+    let triggerResume: (() => void) | undefined;
+    const core = installManualMock({
+      initialSessions: [makeSession("sess-nr")],
+      initialMessages: {
+        "sess-nr": [
+          { id: "u-1", role: "user", content: "不可续跑历史", createdAtMs: 1 },
+          { id: "a-1", role: "assistant", content: "已落盘助手消息", createdAtMs: 2, status: "cancelled" },
+        ],
+      },
+      hooks: {
+        interceptGetSessionDetail: (_sid, snapshot) => Promise.resolve({ ...snapshot, resumable: false }),
+      },
+    });
+    const { unmount } = render(<LiveChatHarness onExposeResume={(fn) => { triggerResume = fn; }} />);
+    await waitFor(() => expect(screen.getByText("已落盘助手消息")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "重试 / 继续" })).toBeNull();
+    act(() => { triggerResume?.(); });
+    expect(core.calls.filter((c) => c === "resume_session")).toHaveLength(0);
+    unmount();
+
+    // resume_session 报 CONFLICT 且刷新 detail.resumable=false 后，续跑条立即退场不再循环触发
+    let allowDetailResumable = true;
+    const conflictCore = installManualMock({
+      initialSessions: [makeSession("sess-cf")],
+      initialMessages: {
+        "sess-cf": [
+          { id: "u-1", role: "user", content: "并发冲突会话", createdAtMs: 1 },
+          { id: "a-1", role: "assistant", content: "", createdAtMs: 2, status: "failed" },
+        ],
+      },
+      hooks: {
+        beforeInvoke: (cmd) => {
+          if (cmd !== "resume_session") return undefined;
+          allowDetailResumable = false;
+          return Promise.reject({ code: "CONFLICT", message: "当前不满足检查点续跑条件", retryable: false });
+        },
+        interceptGetSessionDetail: (_sid, snapshot) => Promise.resolve({ ...snapshot, resumable: allowDetailResumable }),
+      },
+    });
+    let triggerConflictResume: (() => void) | undefined;
+    render(<LiveChatHarness onExposeResume={(fn) => { triggerConflictResume = fn; }} />);
+    const resumeBtn = await screen.findByRole("button", { name: "重试 / 继续" });
+    await user.click(resumeBtn);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "重试 / 继续" })).toBeNull());
+    expect(screen.getByRole("alert")).toHaveTextContent("当前不满足检查点续跑条件");
+    act(() => { triggerConflictResume?.(); });
+    expect(conflictCore.calls.filter((c) => c === "resume_session")).toHaveLength(1);
   });
 });

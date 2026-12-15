@@ -359,12 +359,6 @@ export const ChatMessageList = memo(function ChatMessageList({
   const effectiveTurnError =
     chatError ?? (latestMessage?.role === "assistant" ? latestMessage.error : undefined) ?? null;
   const blockedBySettingsError = isSettingsFixRequiredError(effectiveTurnError);
-  const isInterruptedAssistant =
-    latestMessage?.role === "assistant" &&
-    (latestMessage.status === "failed" ||
-      latestMessage.status === "cancelled" ||
-      latestMessage.status === "max_steps_exceeded");
-  const isCrashedUserOnly = latestMessage?.role === "user" && Boolean(runControl?.resumable);
   const canShowResumeBar =
     !isStreaming &&
     !isManualCompacting &&
@@ -372,7 +366,7 @@ export const ChatMessageList = memo(function ChatMessageList({
     runControl?.onResumeSession !== undefined &&
     !blockedBySettingsError &&
     effectiveTurnError?.code !== "INVALID_WORKSPACE" &&
-    (isInterruptedAssistant || isCrashedUserOnly || Boolean(runControl?.resumable));
+    Boolean(runControl?.resumable);
   const showInlineSettingsFallback =
     !isStreaming &&
     !isManualCompacting &&

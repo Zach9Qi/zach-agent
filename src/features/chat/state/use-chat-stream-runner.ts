@@ -516,6 +516,7 @@ export function useChatStreamRunner({
         coord.failActiveRun(sessionIdForRequest, runState);
         sessionSink.reportSessionError(sessionIdForRequest, normalized);
         if (isResume && normalized.code === "CONFLICT") {
+          sessionSink.markSessionIdle(sessionIdForRequest, false);
           sessionSink.refreshSessionContextStatus(sessionIdForRequest);
         }
       }
@@ -598,14 +599,14 @@ export function useChatStreamRunner({
     if (sessionId === null) return;
 
     const resumeCtx = getResumeContext?.(sessionId);
+    if (resumeCtx && (isSettingsFixRequiredError(resumeCtx.error) || !resumeCtx.resumable)) {
+      return;
+    }
     const history = resumeCtx?.messages ?? [];
     const lastMsg = history.at(-1);
     const reuseAssistant =
       lastMsg?.role === "assistant" &&
       (lastMsg.status === "failed" || lastMsg.status === "cancelled" || lastMsg.status === "max_steps_exceeded");
-    if (resumeCtx && (isSettingsFixRequiredError(resumeCtx.error) || (!resumeCtx.resumable && !reuseAssistant))) {
-      return;
-    }
 
     const plan = coord.beginRunAttempt(target);
     if (!plan) return;

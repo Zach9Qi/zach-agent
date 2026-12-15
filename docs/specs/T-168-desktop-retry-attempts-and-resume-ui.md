@@ -43,7 +43,7 @@ task: T-168
   - check: `cargo test -p runtime-dto; if ($LASTEXITCODE -eq 0) { cargo test -p zach-agent --test integration }; if ($LASTEXITCODE -eq 0) { bun run ipc:check }`
 - [x] 前端行为与卫生守卫验证（含 `frontend-hygiene` 零死导出及 `EXPECTED_TAURI_COMMANDS` 校验）：`step_retry_scheduled { resetDraft: true }` 清空未定稿残字；「立即重试」调 `skip_retry_wait`、「停止」调 `cancel_run`；四类可续跑状态点击「重试 / 继续」均调 `resume_session` 且不追加用户消息；`auth`/`billing` 仅呈现「前往设置」。
   - check: `bun run test; if ($LASTEXITCODE -eq 0) { bun run typecheck }; if ($LASTEXITCODE -eq 0) { bun run lint }`
-- [ ] 全仓门禁通过，且经主会话内置浏览器核对最小切片在亮/暗双模式下的视觉可读性与 `design-guard` 零未豁免告警。
+- [x] 全仓门禁通过，且经主会话内置浏览器核对最小切片在亮/暗双模式下的视觉可读性与 `design-guard` 零未豁免告警。
   - check: `python harness/bin/hx.py gate`
 
 ## 待澄清
