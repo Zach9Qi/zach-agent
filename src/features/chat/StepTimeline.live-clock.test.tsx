@@ -212,4 +212,99 @@ describe("StepTimeline 实时计时、审批暂停续跑与两阶段自动展开
     await user.click(screen.getByRole("button", { name: /^运行 cargo test/ }));
     expect(screen.getByRole("button", { name: /^运行 cargo test/ })).toHaveAttribute("aria-expanded", "true");
   });
+
+  it("T-171 重试等待态按整秒倒计时递减至即将重试，缺 startedAtMs 仍驱动且 step_retry_resolved 后停止定时器", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(50_000);
+
+    // 即使运行步尚无 startedAtMs，存在 retryWait 时也必须开启时钟驱动每秒倒计时。
+    const untimedRetryStep: TimelineStep = {
+      id: "r-wait:step:0",
+      stepIndex: 0,
+      status: "running",
+      toolCalls: [],
+      retryWait: {
+        attemptIndex: 1,
+        maxAttempts: 5,
+        delayMs: 3_000,
+        scheduledAtMs: 50_000,
+        reason: "上游连接中断，准备重连",
+        recovery: "transient_transport",
+      },
+    };
+
+    const { rerender } = render(
+      <StepTimeline running status="streaming" steps={[untimedRetryStep]} summary="等待重试" />,
+    );
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    expect(screen.getByText("等待重试 · 第 2/5 次尝试 · 剩余 3s")).toBeVisible();
+
+    // 子秒推进（400ms）保持整秒显示不抖动，满 1s 后递减至 2s → 1s → 即将重试。
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByText("等待重试 · 第 2/5 次尝试 · 剩余 3s")).toBeVisible();
+
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(screen.getByText("等待重试 · 第 2/5 次尝试 · 剩余 2s")).toBeVisible();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByText("等待重试 · 第 2/5 次尝试 · 剩余 1s")).toBeVisible();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByText("等待重试 · 第 2/5 次尝试 · 即将重试")).toBeVisible();
+
+    // step_retry_resolved 清除等待态后立即退场并释放后台定时器（无其他计时目标）。
+    const resolvedUntimed = applyStepEvent(
+      [untimedRetryStep],
+      "r-wait",
+      { type: "step_retry_resolved", stepIndex: 0, attemptIndex: 1, resolution: "triggered" },
+      53_000,
+    );
+    rerender(
+      <StepTimeline running status="streaming" steps={resolvedUntimed} summary="等待模型响应" />,
+    );
+    expect(screen.queryByText(/等待重试 · 第/)).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 经 applyStepEvent 完整事件链验证 scheduledAtMs 与倒计时归零后清除。
+    let liveSteps = applyStepEvent([], "r-ev", { type: "step_started", stepIndex: 0, model: "gpt-5" }, 53_000);
+    liveSteps = applyStepEvent(
+      liveSteps,
+      "r-ev",
+      {
+        type: "step_retry_scheduled",
+        stepIndex: 0,
+        attemptIndex: 2,
+        maxAttempts: 5,
+        delayMs: 2_000,
+        reason: "服务限流",
+        recovery: "rate_limited_or_overloaded",
+        resetDraft: false,
+      },
+      53_000,
+    );
+    rerender(<StepTimeline running status="streaming" steps={liveSteps} summary="等待重试" />);
+    expect(screen.getByText("等待重试 · 第 3/5 次尝试 · 剩余 2s")).toBeVisible();
+
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(screen.getByText("等待重试 · 第 3/5 次尝试 · 剩余 1s")).toBeVisible();
+
+    liveSteps = applyStepEvent(
+      liveSteps,
+      "r-ev",
+      { type: "step_retry_resolved", stepIndex: 0, attemptIndex: 2, resolution: "skipped_wait" },
+      54_000,
+    );
+    rerender(<StepTimeline running status="streaming" steps={liveSteps} summary="等待模型响应" />);
+    expect(screen.queryByText(/等待重试 · 第/)).toBeNull();
+  });
 });

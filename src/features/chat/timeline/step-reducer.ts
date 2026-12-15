@@ -351,6 +351,7 @@ export function applyStepEvent(
             attemptIndex: event.attemptIndex,
             maxAttempts: event.maxAttempts,
             delayMs: event.delayMs,
+            scheduledAtMs: nowMs,
             reason: event.reason,
             recovery: event.recovery,
           },

@@ -26,6 +26,7 @@ import {
 import { computeLiveElapsedMs } from "./step-format";
 import { approvalCardKey, isPendingApproval } from "./step-projection";
 import { Metric, ROW_BUTTON_CLASS } from "./step-timeline-metrics";
+import { StepAttemptsRow } from "./StepAttemptsRow";
 import { AbnormalRow, ModelRow, ToolRow } from "./StepTimelineRows";
 
 type ExpandMode = "idle" | "auto" | "open" | "closed";
@@ -366,6 +367,8 @@ function ProcessSegmentList({
                   );
                 case "abnormal":
                   return <AbnormalRow key={block.key} step={block.step} alertError={alertError} />;
+                case "attempts":
+                  return <StepAttemptsRow key={block.key} attempts={block.attempts} />;
               }
             })}
           </ul>

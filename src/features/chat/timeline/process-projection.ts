@@ -4,6 +4,7 @@
 
 import { diffLines } from "@/lib/line-diff";
 import { asArgRecord, getBuiltinToolCategory, parseEditOps } from "@/shared/builtin-tools";
+import type { TraceAttemptDto } from "@/types/ipc-chat";
 import type { ApprovalCardItem, TimelineStep, TimelineToolCall } from "@/types/ui-chat";
 
 import {
@@ -83,6 +84,12 @@ export type ProcessBlock =
       kind: "abnormal";
       key: string;
       step: TimelineStep;
+    }
+  | {
+      kind: "attempts";
+      key: string;
+      step: TimelineStep;
+      attempts: readonly TraceAttemptDto[];
     };
 
 export interface BuildProcessBlocksInput {
@@ -256,6 +263,16 @@ export function buildProcessBlocks({
         step,
       });
     }
+
+    if (step.attempts && step.attempts.length > 0) {
+      pendingExploration = flushExplorationGroup(blocks, pendingExploration);
+      blocks.push({
+        kind: "attempts",
+        key: `${step.id}:attempts`,
+        step,
+        attempts: step.attempts,
+      });
+    }
   }
 
   flushExplorationGroup(blocks, pendingExploration);
@@ -360,6 +377,7 @@ function isPinnedProcessBlock(block: ProcessBlock): boolean {
     case "trailing_approvals":
       return block.approvals.some(isPendingApproval);
     case "abnormal":
+    case "attempts":
       return false;
   }
 }

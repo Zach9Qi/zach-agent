@@ -14,8 +14,9 @@ updated: 2026-12-15
 | T-166 | [T-166](../../specs/T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - | `ProviderRecoveryAction` 与 HTTP/SSE 伪 429 欠费区分；`provider-common` 单次直出、三阶段超时、`ResettableHttpClient`（接入 `RuntimeOrchestrator`）；`agent-core` `RetryPolicy`/`RetrySleeper`（注入 `TokioRetrySleeper` 至主循环与 `ContextManagerPlugin`）/`RunControl`/单步 `Attempt` 隔离与 3 个内核 `AgentEvent`；`v15` `attempts_json` |
 | T-167 | [T-167](../../specs/T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 | 无头 `agent-runtime` 统一 `RunControl`、`resume_session` 核心逻辑、按 `last_user_seq` 对齐的四类可续跑判定与 `SessionDetailDto.resumable`、保留历史失败步与 `max(step_index)+1` 步号连续性、流/错误/投影 DTO（零孤立命令 DTO）与最小 TS 穷举编译对齐 |
 | T-168 | [T-168](../../specs/T-168-desktop-retry-attempts-and-resume-ui.md) | high | T-167 | `ResumeSessionInput`/`SkipRetryWaitInput`/`SkipRetryWaitAck` DTO、`src-tauri` 2 项薄命令/ACL/permissions 注册、`src/services/chat.ts` 与前端最小可运行端到端接线（断流清残字、等待态「立即重试」「停止」、四类中断态「重试 / 继续」与 `auth`/`billing` 仅「前往设置」），全仓零死导出 |
+| T-171 | [T-171](../../specs/T-171-retry-countdown-and-attempt-details-ui.md) | medium | T-168 | 纯 UI 收尾：`StepRetryWait.scheduledAtMs` 每秒整秒倒计时至「即将重试」、独立折叠 `StepAttemptsRow` 明细（按步与过程双视图接入）及亮/暗双模式视觉验收 |
 
-交付顺序：严格按 `T-166 -> T-167 -> T-168` 串行合入，每批独立过 `hx gate`；`T-168` 后单开 1 个 `medium` 纯 UI PR（按操作手册 spec 与实现同 PR）补齐每秒倒计时细化、折叠 `Attempt` 时间轴明细与亮/暗双模式视觉验收，经人类实测 Phase 1 后再开启 Phase 2 规格拆解。
+交付顺序：严格按 `T-166 -> T-167 -> T-168 -> T-171` 串行合入，每批独立过 `hx gate`；`T-171` 以 `medium` 纯 UI PR（spec 与实现同 PR）收尾 Phase 1，经人类实测 Phase 1 后再开启 Phase 2 规格拆解。
 
 ## Phase 2：运行中插队 Steer 与 Follow-up 排队（待 Phase 1 实测后展开）
 
