@@ -14,6 +14,7 @@ updated: 2026-12-15
 当前进行中的计划：
 - [M1 日常主力使用的极简多模型桌面助手](active/M1-desktop-assistant.md)
 - [执行韧性、可恢复回合与统一 RunControl](active/resilience-and-run-control.md)
+- [Harness v4 迁移计划](active/harness-v4-migration.md)（H-074，先验证操作级并发再替换 Python）
 
 已完成的计划：
 - [统一提示词与技能（Prompt & Skill）体系（ADR-0032）](completed/prompt-and-skill-system.md)
