@@ -9,7 +9,11 @@ import { Button } from "@/lib/ui/button";
 import { Select, type SelectOption } from "@/lib/ui/select";
 import { Switch } from "@/lib/ui/switch";
 import { SettingsGroup, SettingsRow } from "@/shared/settings-group";
-import type { PresetAssetDto, PromptAssetSaveInput } from "@/types/ipc-prompts";
+import type {
+  PresetAssetDto,
+  PromptAssetSaveInput,
+  UpdatePromptSettingsInput,
+} from "@/types/ipc-prompts";
 
 import { PresetEditDialog, type PresetDialogState } from "./PresetEditDialog";
 import { ProfileEditDialog } from "./ProfileEditDialog";
@@ -53,7 +57,7 @@ function formatProfileDescription(
   return `${enabled ? "已启用" : "已停用"} · ${preview}`;
 }
 
-/** 设置页「指令与技能 -> 预设与画像」子视图：全局默认预设、外置指令开关、个人画像与角色预设 CRUD。 */
+/** 设置页「指令与技能 -> 预设与画像」子视图：全局默认预设、外置指令、缓存保留、个人画像与角色预设 CRUD。 */
 export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps) {
   const { snapshot, pending, errors, clearError, updateSettings, saveAsset, deleteAsset, openDir } =
     controller;
@@ -75,20 +79,27 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
     ? GENERAL_PRESET_VALUE
     : rawDefaultId || GENERAL_PRESET_VALUE;
 
-  const handleDefaultPresetChange = (nextValue: string) => {
+  const submitSettingsPatch = (patch: Partial<UpdatePromptSettingsInput>) => {
     void updateSettings({
-      defaultPresetId: nextValue === GENERAL_PRESET_VALUE ? null : nextValue,
+      defaultPresetId: hasDanglingDefault ? null : (settings.defaultPresetId ?? null),
       externalInstructionsEnabled: settings.externalInstructionsEnabled,
       extendedPromptCacheTtl: settings.extendedPromptCacheTtl,
+      ...patch,
+    });
+  };
+
+  const handleDefaultPresetChange = (nextValue: string) => {
+    submitSettingsPatch({
+      defaultPresetId: nextValue === GENERAL_PRESET_VALUE ? null : nextValue,
     });
   };
 
   const handleExternalToggle = (checked: boolean) => {
-    void updateSettings({
-      defaultPresetId: hasDanglingDefault ? null : (settings.defaultPresetId ?? null),
-      externalInstructionsEnabled: checked,
-      extendedPromptCacheTtl: settings.extendedPromptCacheTtl,
-    });
+    submitSettingsPatch({ externalInstructionsEnabled: checked });
+  };
+
+  const handleExtendedCacheTtlToggle = (checked: boolean) => {
+    submitSettingsPatch({ extendedPromptCacheTtl: checked });
   };
 
   const handleSaveProfile = (input: { enabled: boolean; body: string }) => {
@@ -110,7 +121,7 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <SettingsGroup title="默认预设与外置指令">
+        <SettingsGroup title="全局设置">
           <SettingsRow
             label="新建会话默认预设"
             description={
@@ -141,6 +152,20 @@ export function PresetsAndProfileView({ controller }: PresetsAndProfileViewProps
                 checked={settings.externalInstructionsEnabled}
                 disabled={pending}
                 onCheckedChange={handleExternalToggle}
+              />
+            )}
+          />
+          <SettingsRow
+            kind="action"
+            label="延长缓存保留"
+            description="仅影响 Anthropic 1h（写价 2x）与 OpenAI 新代付费 12h；OpenAI 免费 24h 模型默认自动开启。"
+            control={(ids) => (
+              <Switch
+                {...ids}
+                aria-label="延长缓存保留"
+                checked={settings.extendedPromptCacheTtl}
+                disabled={pending}
+                onCheckedChange={handleExtendedCacheTtlToggle}
               />
             )}
           />

@@ -92,9 +92,9 @@ interface PreviewLoadOutcome {
 }
 
 /**
- * 生效系统提示词与编译诊断只读检视对话框（ADR-0032 第 5 节）：
- * 仅在打开时按需调用 `getEffectivePromptPreview`，依次展示概览与按层估算分布、
- * 来源文件清单、两段只读正文折叠视图与结构化诊断告警。
+ * 生效系统提示词与编译诊断只读检视对话框（ADR-0032 第 5 节 / ADR-0033 第 1 节）：
+ * 仅在打开时按需调用 `getEffectivePromptPreview`，依次展示概览与系统前缀按层估算分布、
+ * 来源文件清单、双段不可变系统前缀折叠视图、轮次运行时上下文只读区与结构化诊断告警。
  */
 export function EffectivePromptDialog({
   open,
@@ -110,6 +110,7 @@ export function EffectivePromptDialog({
     static: true,
     session: false,
   });
+  const [turnContextExpanded, setTurnContextExpanded] = useState(true);
 
   const targetSessionId = previewTarget?.sessionId ?? null;
   const targetPresetId = previewTarget?.presetId ?? null;
@@ -226,7 +227,7 @@ export function EffectivePromptDialog({
                 <dt className="text-fg-secondary">工作区与指令边界</dt>
                 <dd className="mt-0.5 font-mono text-fg break-all">
                   {preview.workspaceRoot
-                    ? `${preview.workspaceRoot}（${preview.workspaceTrusted ? "已信任" : "未信任，未加载 L2"}${preview.workspaceTrusted ? (preview.externalInstructionsEnabled ? " · 已启用外置指令" : " · 已关闭外置指令") : ""}）`
+                    ? `${preview.workspaceRoot}（${preview.workspaceTrusted ? "已信任" : "未信任，未加载 L2 规则"}${preview.workspaceTrusted ? (preview.externalInstructionsEnabled ? " · 已启用外置指令" : " · 已关闭外置指令") : ""}）`
                     : "未绑定工作区"}
                 </dd>
               </div>
@@ -253,7 +254,7 @@ export function EffectivePromptDialog({
 
             <div>
               <div className="flex items-baseline justify-between gap-2 text-meta">
-                <h3 className="font-medium text-fg-secondary">按层估算 Token 分布</h3>
+                <h3 className="font-medium text-fg-secondary">按层估算 Token 分布（系统前缀）</h3>
                 <span className="font-medium text-fg tabular-nums">
                   合计 {formatTokenCount(preview.breakdown.totalTokens)} tokens
                 </span>
@@ -310,9 +311,9 @@ export function EffectivePromptDialog({
             )}
           </section>
 
-          <section aria-label="系统提示词分段正文" className="border-t border-hairline pt-3">
+          <section aria-label="双段不可变系统前缀" className="border-t border-hairline pt-3">
             <h3 className="text-meta font-medium text-fg-secondary">
-              三段只读送模正文
+              双段不可变系统前缀
             </h3>
             <div className="mt-1.5 space-y-2">
               {preview.segments.map((seg) => {
@@ -368,6 +369,58 @@ export function EffectivePromptDialog({
                   </div>
                 );
               })}
+            </div>
+          </section>
+
+          <section aria-label="轮次运行时上下文预览" className="border-t border-hairline pt-3">
+            <h3 className="text-meta font-medium text-fg-secondary">
+              轮次运行时上下文预览
+            </h3>
+            <p className="mt-1 text-meta text-fg-secondary">
+              不进入 System Prompt，仅在变化时随用户消息增量注入，不破坏前缀缓存。
+            </p>
+            <div className="mt-1.5 rounded-sm border border-hairline bg-surface-subtle">
+              <button
+                type="button"
+                aria-expanded={turnContextExpanded}
+                aria-controls={`${baseId}-turn-context`}
+                onClick={() => setTurnContextExpanded((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-ui transition-colors duration-140 ease-apple hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 font-medium text-fg">
+                  <ChevronRight
+                    size={14}
+                    strokeWidth={1.6}
+                    aria-hidden
+                    className={cn(
+                      "shrink-0 text-fg-secondary transition-transform duration-140 ease-apple",
+                      turnContextExpanded && "rotate-90",
+                    )}
+                  />
+                  <span>轮次运行时上下文</span>
+                </span>
+                <span className="shrink-0 text-meta text-fg-secondary">只读预览</span>
+              </button>
+
+              <Collapse open={turnContextExpanded} id={`${baseId}-turn-context`}>
+                <div className="border-t border-hairline px-3 py-2">
+                  {preview.turnContextPreview.trim() === "" ? (
+                    <p className="text-meta text-fg-secondary">当前无轮次运行时上下文</p>
+                  ) : (
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-end">
+                        <SegmentCopyButton
+                          text={preview.turnContextPreview}
+                          label="轮次运行时上下文"
+                        />
+                      </div>
+                      <pre className="max-h-40 overflow-y-auto font-mono text-code whitespace-pre-wrap break-words text-fg select-text">
+                        {preview.turnContextPreview}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </Collapse>
             </div>
           </section>
 

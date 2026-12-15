@@ -6,8 +6,8 @@ import type {
 } from "@/types/ipc-prompts";
 
 const SEGMENT_TITLES: Record<PromptSegmentKind, string> = {
-  static: "L0 静态段",
-  session: "L1+L2 会话段",
+  static: "L0 静态内核",
+  session: "L1+L2 会话前缀",
 };
 
 const LAYER_LABELS: Record<PromptLayer, string> = {
@@ -60,8 +60,8 @@ const BREAKDOWN_ORDER: ReadonlyArray<{
   { key: "presetTokens", label: "L1 角色预设" },
   { key: "profileTokens", label: "L1 用户画像" },
   { key: "globalRulesTokens", label: "L1 全局规则" },
-  { key: "workspaceRulesTokens", label: "L2 工作区规则" },
   { key: "skillIndexTokens", label: "L1 技能索引" },
+  { key: "workspaceRulesTokens", label: "L2 工作区规则" },
   { key: "workspaceContextTokens", label: "L2 工作区上下文" },
 ];
 
