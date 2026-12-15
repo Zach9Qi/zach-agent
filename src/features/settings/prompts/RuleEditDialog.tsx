@@ -100,7 +100,14 @@ function RuleEditDialogBody({
       description={dialogDescription}
       closeDisabled={pending}
       onClose={onClose}
-      {...(isReadonly ? {} : { onSubmit: () => void handleSubmit() })}
+      {...(isReadonly
+        ? {}
+        : {
+            onSubmit: (event) => {
+              event.preventDefault();
+              void handleSubmit();
+            },
+          })}
       footer={
         <div className="flex items-center justify-end gap-2">
           {isReadonly ? (

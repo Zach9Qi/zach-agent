@@ -227,7 +227,15 @@ export function Dialog({
         </div>
 
         {onSubmit ? (
-          <form noValidate onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
+          <form
+            noValidate
+            onSubmit={(event) => {
+              // 桌面端模态表单提交统一阻止浏览器原生导航刷新，避免调用方遗漏 preventDefault 时重载整页。
+              event.preventDefault();
+              onSubmit(event);
+            }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
             {contentLayout}
           </form>
         ) : (

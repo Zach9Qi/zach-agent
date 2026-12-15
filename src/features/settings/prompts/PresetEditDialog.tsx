@@ -102,7 +102,10 @@ function PresetEditDialogBody({
       description="预设保存到全局 presets/ 目录，启用后可在对话输入舱与设置默认预设中直接选用。"
       closeDisabled={pending}
       onClose={onClose}
-      onSubmit={() => void handleSubmit()}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleSubmit();
+      }}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Button type="button" variant="outline" size="md" disabled={pending} onClick={onClose}>

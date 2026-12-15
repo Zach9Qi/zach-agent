@@ -42,7 +42,10 @@ function ProfileEditDialogBody({
       description="个人画像会自动融入每轮对话的系统指令，适合记录常用技术栈、语言与代码偏好。"
       closeDisabled={pending}
       onClose={onClose}
-      onSubmit={() => void handleSubmit()}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleSubmit();
+      }}
       footer={
         <div className="flex items-center justify-end gap-2">
           <Button type="button" variant="outline" size="md" disabled={pending} onClick={onClose}>
