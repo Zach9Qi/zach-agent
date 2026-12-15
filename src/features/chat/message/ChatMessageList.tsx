@@ -1,5 +1,6 @@
 import { Fragment, memo, useMemo, type ReactNode } from "react";
 
+import { Button } from "@/lib/ui/button";
 import type { CompactionTriggerKind, SessionCompactionDto } from "@/types/ipc-chat";
 import type { ApprovalDecision, IpcError, Platform } from "@/types/ipc-common";
 import type { TerminalShellSyntax } from "@/types/ipc-terminal";
@@ -24,11 +25,12 @@ import {
   approvalCardKey,
   assignApprovalsToSteps,
   isPendingApproval,
+  isSettingsFixRequiredError,
   isVisibleFallbackApproval,
   resolveStreamingPhase,
   resolveTurnPresentation,
 } from "../timeline/step-projection";
-import { StepTimeline } from "../timeline/StepTimeline";
+import { StepTimeline, type StepRetryControl } from "../timeline/StepTimeline";
 
 import { UserMessageFooter } from "./UserMessageFooter";
 
@@ -117,6 +119,7 @@ interface AssistantMessageRowProps {
   turnLatestPendingKey: string | null;
   streamCompactingTrigger: CompactionTriggerKind | null;
   alertError: string | undefined;
+  retryControl: StepRetryControl | undefined;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
 }
 
@@ -129,6 +132,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   turnLatestPendingKey,
   streamCompactingTrigger,
   alertError,
+  retryControl,
   onResolveApproval,
 }: AssistantMessageRowProps) {
   const steps = message.steps ?? EMPTY_STEPS;
@@ -173,6 +177,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           approvalsByStepId={stepApprovals}
           latestPendingApprovalKey={turnLatestPendingKey}
           alertError={alertError}
+          retryControl={retryControl}
           onResolveApproval={onResolveApproval}
         />
       )}
@@ -230,6 +235,42 @@ export interface ChatCompactionListSlice {
   streamCompactingTrigger: CompactionTriggerKind | null;
 }
 
+export interface ChatMessageRewindSlice {
+  busy: boolean;
+  onRequest: (message: ChatMessage) => void;
+}
+
+export interface ChatMessageRunControlSlice {
+  resumable?: boolean;
+  onResumeSession?: () => void;
+  onSkipRetryWait?: () => void;
+  onStop?: () => void;
+  onOpenSettings?: () => void;
+}
+
+function resolveResumeHintText(
+  latestMessage: ChatMessage | undefined,
+  error: IpcError | null,
+): string {
+  if (
+    error?.category === "transient" ||
+    error?.category === "rate_limited" ||
+    error?.retryable === true
+  ) {
+    return "连接或限流导致中断，可切换模型后继续";
+  }
+  if (latestMessage?.role === "user") {
+    return "上次回复未完成，可从当前检查点继续";
+  }
+  if (latestMessage?.status === "max_steps_exceeded") {
+    return "可继续执行新一轮步数预算，或切换模型后接力";
+  }
+  if (latestMessage?.status === "cancelled") {
+    return "可从当前检查点继续，或切换模型后接力";
+  }
+  return "可重试当前检查点，或切换模型后继续";
+}
+
 export interface ChatMessageListProps {
   isDesktop: boolean;
   isStreaming: boolean;
@@ -242,10 +283,10 @@ export interface ChatMessageListProps {
   chatError: IpcError | null;
   timelineCarriesChatError: boolean;
   latestPendingKey: string | null;
-  rewindBusy: boolean;
+  rewind: ChatMessageRewindSlice;
   compaction?: ChatCompactionListSlice;
+  runControl?: ChatMessageRunControlSlice;
   onResolveApproval: (item: ApprovalCardItem, decision: ApprovalDecision) => void;
-  onRequestRewind: (message: ChatMessage) => void;
 }
 
 export const ChatMessageList = memo(function ChatMessageList({
@@ -260,14 +301,26 @@ export const ChatMessageList = memo(function ChatMessageList({
   chatError,
   timelineCarriesChatError,
   latestPendingKey,
-  rewindBusy,
+  rewind,
   compaction,
+  runControl,
   onResolveApproval,
-  onRequestRewind,
 }: ChatMessageListProps) {
   const compactionItems = compaction?.items ?? EMPTY_COMPACTIONS;
   const isManualCompacting = compaction?.isManualCompacting ?? false;
   const streamCompactingTrigger = compaction?.streamCompactingTrigger ?? null;
+  const onSkipRetryWait = runControl?.onSkipRetryWait;
+  const onStop = runControl?.onStop;
+  const activeRetryControl = useMemo<StepRetryControl | undefined>(
+    () =>
+      onSkipRetryWait || onStop
+        ? {
+            ...(onSkipRetryWait ? { onSkipRetryWait } : {}),
+            ...(onStop ? { onStop } : {}),
+          }
+        : undefined,
+    [onSkipRetryWait, onStop],
+  );
 
   const approvalsByRunId = useMemo(() => {
     const map = new Map<string, ApprovalCardItem[]>();
@@ -302,6 +355,25 @@ export const ChatMessageList = memo(function ChatMessageList({
   }, [approvals, messages]);
 
   const latestMessageIndex = messages.length - 1;
+  const latestMessage = messages.at(-1);
+  const effectiveTurnError =
+    chatError ?? (latestMessage?.role === "assistant" ? latestMessage.error : undefined) ?? null;
+  const blockedBySettingsError = isSettingsFixRequiredError(effectiveTurnError);
+  const canShowResumeBar =
+    !isStreaming &&
+    !isManualCompacting &&
+    !sessionLoading &&
+    runControl?.onResumeSession !== undefined &&
+    !blockedBySettingsError &&
+    effectiveTurnError?.code !== "INVALID_WORKSPACE" &&
+    Boolean(runControl?.resumable);
+  const showInlineSettingsFallback =
+    !isStreaming &&
+    !isManualCompacting &&
+    !sessionLoading &&
+    chatError === null &&
+    blockedBySettingsError &&
+    runControl?.onOpenSettings !== undefined;
 
   return (
     <div
@@ -328,8 +400,8 @@ export const ChatMessageList = memo(function ChatMessageList({
               key={message.id}
               message={message}
               rewindDisabledReason={rewindDisabledReason}
-              rewindBusy={rewindBusy}
-              onRequestRewind={onRequestRewind}
+              rewindBusy={rewind.busy}
+              onRequestRewind={rewind.onRequest}
             />
           );
         }
@@ -347,6 +419,9 @@ export const ChatMessageList = memo(function ChatMessageList({
         const timelineAlertError =
           isLatestTurn && timelineCarriesChatError && chatError ? chatError.message : undefined;
 
+        const retryControl =
+          isLatestTurn && message.status === "streaming" ? activeRetryControl : undefined;
+
         return (
           <AssistantMessageRow
             key={message.id}
@@ -358,10 +433,49 @@ export const ChatMessageList = memo(function ChatMessageList({
             turnLatestPendingKey={turnLatestPendingKey}
             streamCompactingTrigger={activeStreamCompacting}
             alertError={timelineAlertError}
+            retryControl={retryControl}
             onResolveApproval={onResolveApproval}
           />
         );
       })}
+      {canShowResumeBar && runControl?.onResumeSession && (
+        <div
+          data-resume-turn-bar
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-sm border border-hairline bg-surface-subtle px-3 py-2 text-ui text-fg-secondary"
+        >
+          <span className="min-w-0 flex-1 text-meta text-fg-secondary">
+            {resolveResumeHintText(latestMessage, effectiveTurnError)}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!isDesktop}
+            className="ml-auto shrink-0"
+            onClick={runControl.onResumeSession}
+          >
+            重试 / 继续
+          </Button>
+        </div>
+      )}
+      {showInlineSettingsFallback && runControl?.onOpenSettings && (
+        <div
+          data-settings-fix-bar
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-sm bg-danger-soft px-3 py-2 text-ui text-danger"
+        >
+          <span className="min-w-0 flex-1 break-words text-meta text-danger">
+            {effectiveTurnError?.message || "凭据或账户状态异常，请前往设置检查。"}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto shrink-0"
+            onClick={runControl.onOpenSettings}
+          >
+            前往设置
+          </Button>
+        </div>
+      )}
       {isManualCompacting && (
         <p
           data-manual-compacting

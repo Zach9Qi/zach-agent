@@ -133,6 +133,8 @@ export type ResolveApprovalInput = {
   decision: ApprovalDecision;
 };
 
+export type ResumeSessionInput = { sessionId: string };
+
 export type RetryResolutionDto = "triggered" | "skipped_wait" | "cancelled";
 
 export type RewindAffectedFileDto = {
@@ -246,6 +248,10 @@ export type SessionSummaryDto = {
 export type SetSessionApprovalModeInput = { sessionId: string; approvalMode: ApprovalMode };
 
 export type SetSessionWorkspaceInput = { sessionId: string; workspaceRoot?: string | null };
+
+export type SkipRetryWaitAck = { accepted: boolean };
+
+export type SkipRetryWaitInput = { sessionId: string; runId?: string };
 
 export type StartRunAck = {
   sessionId: string;

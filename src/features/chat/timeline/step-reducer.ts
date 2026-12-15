@@ -5,6 +5,7 @@ import type {
   ChatStreamEvent,
   PartialTokenUsageDto,
   RunFinishedOutcome,
+  TraceAttemptDto,
   TraceStepDto,
   TraceToolCallDto,
 } from "@/types/ipc-chat";
@@ -59,6 +60,7 @@ function clearStepTransientTiming(
   delete next.pausedAtMs;
   delete next.excludedWaitMs;
   delete next.thinkingStartedAtMs;
+  delete next.retryWait;
   if (!options?.keepThinkingDuration) {
     delete next.thinkingDurationMs;
   }
@@ -323,8 +325,55 @@ export function applyStepEvent(
         };
       });
     case "step_attempt_failed":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const attempt: TraceAttemptDto = {
+          attemptIndex: event.attemptIndex,
+          model: event.model,
+          status: "failed",
+          ...(event.errorCode !== undefined ? { errorCode: event.errorCode } : {}),
+          errorMessage: event.errorMessage,
+          durationMs: event.durationMs,
+          ...(event.firstTokenMs !== undefined ? { firstTokenMs: event.firstTokenMs } : {}),
+          hadPartialOutput: event.hadPartialOutput,
+          createdAtMs: nowMs,
+        };
+        return {
+          ...step,
+          ...(event.model.trim() !== "" && !step.model ? { model: event.model } : {}),
+          attempts: [...(step.attempts ?? []), attempt],
+        };
+      });
     case "step_retry_scheduled":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        const next: TimelineStep = {
+          ...step,
+          retryWait: {
+            attemptIndex: event.attemptIndex,
+            maxAttempts: event.maxAttempts,
+            delayMs: event.delayMs,
+            reason: event.reason,
+            recovery: event.recovery,
+          },
+        };
+        if (event.resetDraft) {
+          delete next.text;
+          delete next.textBlocks;
+          delete next.thinkingText;
+          delete next.hasRedactedThinking;
+          delete next.thinkingStartedAtMs;
+          delete next.thinkingDurationMs;
+          delete next.firstTokenMs;
+          delete next.liveUsage;
+        }
+        return next;
+      });
     case "step_retry_resolved":
+      return upsertStep(steps, runId, event.stepIndex, nowMs, (step) => {
+        if (step.retryWait === undefined) return step;
+        const next: TimelineStep = { ...step };
+        delete next.retryWait;
+        return next;
+      });
     case "run_started":
     case "user_message_committed":
     case "context_status_updated":
@@ -455,6 +504,9 @@ export function mergeTerminalSteps(
     }
     if (next.error === undefined && snap.error !== undefined) {
       next.error = snap.error;
+    }
+    if ((next.attempts === undefined || next.attempts.length === 0) && snap.attempts?.length) {
+      next.attempts = snap.attempts;
     }
     // 磁盘无 Trace 的兜底步（id 以 ":step" 结尾）在投影期缺失指标且硬编码了 completed 状态，
     // 合并终态快照时须补齐模型/计时/用量/停止原因并恢复真实步态与无出参工具的 cancelled/error 状态（ADR-0018 第 4 节）。

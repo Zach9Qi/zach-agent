@@ -851,4 +851,65 @@ describe("T-039/T-052 实时进度、审批等待计时与思考瞬态生命周�
     expect(stripLiveOutput(billed).map((s) => s.costMicroUsd)).toEqual([700, 0]);
   });
 
+  it("step_attempt_failed 记录失败尝试，step_retry_scheduled(resetDraft) 清空残字，收口与剥离清除 retryWait（T-168）", () => {
+    let steps = applyStepEvent([], "run-r", { type: "step_started", stepIndex: 0, model: "gpt-5" }, 1000);
+    steps = applyStepEvent(steps, "run-r", { type: "thinking_delta", stepIndex: 0, blockIndex: 0, delta: "半截思考" }, 1050);
+    steps = applyStepEvent(steps, "run-r", { type: "text_delta", stepIndex: 0, blockIndex: 0, delta: "半截正文" }, 1100);
+    steps = applyStepEvent(
+      steps,
+      "run-r",
+      {
+        type: "step_attempt_failed",
+        stepIndex: 0,
+        attemptIndex: 0,
+        model: "gpt-5",
+        recovery: "transient_transport",
+        errorCode: "stream_idle_timeout",
+        errorMessage: "流超时",
+        hadPartialOutput: true,
+        durationMs: 200,
+        firstTokenMs: 50,
+      },
+      1200,
+    );
+    steps = applyStepEvent(
+      steps,
+      "run-r",
+      {
+        type: "step_retry_scheduled",
+        stepIndex: 0,
+        attemptIndex: 1,
+        maxAttempts: 5,
+        delayMs: 1500,
+        reason: "连接超时",
+        recovery: "transient_transport",
+        resetDraft: true,
+      },
+      1210,
+    );
+
+    expect(steps[0]?.attempts).toHaveLength(1);
+    expect(steps[0]?.attempts?.[0]).toMatchObject({ attemptIndex: 0, status: "failed", errorCode: "stream_idle_timeout" });
+    expect(steps[0]?.text).toBeUndefined();
+    expect(steps[0]?.textBlocks).toBeUndefined();
+    expect(steps[0]?.thinkingText).toBeUndefined();
+    expect(steps[0]?.retryWait).toMatchObject({ attemptIndex: 1, maxAttempts: 5, delayMs: 1500, reason: "连接超时" });
+
+    // stripLiveOutput 与 closeRunningSteps 必须剥离 retryWait 但保留 attempts 审计记录。
+    const stripped = stripLiveOutput(steps);
+    expect("retryWait" in (stripped[0] ?? {})).toBe(false);
+    expect(stripped[0]?.attempts).toHaveLength(1);
+    const closed = closeRunningSteps(steps, "cancelled");
+    expect("retryWait" in (closed[0] ?? {})).toBe(false);
+    expect(closed[0]?.attempts).toHaveLength(1);
+
+    const resolved = applyStepEvent(
+      steps,
+      "run-r",
+      { type: "step_retry_resolved", stepIndex: 0, attemptIndex: 1, resolution: "skipped_wait" },
+      1300,
+    );
+    expect(resolved[0]?.retryWait).toBeUndefined();
+  });
+
 });

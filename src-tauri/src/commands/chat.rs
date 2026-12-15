@@ -5,10 +5,11 @@ use std::sync::Arc;
 use agent_runtime::{
     CancelRunAck, CancelRunInput, ChatRuntime, ChatStreamEnvelope, CompactSessionInput,
     CompactSessionResultDto, CopyImageInput, DeleteSessionAck, IpcError, PickImageFilesInput,
-    PickedImageFilesDto, ReadImageFilesInput, RenameSessionInput, RewindPreviewDto,
-    RewindSessionInput, RewindSessionResultDto, SaveImageAck, SaveImageInput, SendMessageInput,
-    SessionDetailDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput,
-    SetSessionWorkspaceInput, StartRunAck,
+    PickedImageFilesDto, ReadImageFilesInput, RenameSessionInput, ResumeSessionInput,
+    RewindPreviewDto, RewindSessionInput, RewindSessionResultDto, SaveImageAck, SaveImageInput,
+    SendMessageInput, SessionDetailDto, SessionIdInput, SessionSummaryDto,
+    SetSessionApprovalModeInput, SetSessionWorkspaceInput, SkipRetryWaitAck, SkipRetryWaitInput,
+    StartRunAck,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Runtime, State};
@@ -28,6 +29,27 @@ pub async fn send_message(
     state
         .send_message(input, Arc::new(TauriChannelSink::new(on_event)))
         .await
+}
+
+/// 从已落盘历史检查点续跑指定会话（不追加重复用户消息），经 `Channel` 推送脱敏流事件。
+#[tauri::command]
+pub async fn resume_session(
+    state: State<'_, ChatRuntime>,
+    input: ResumeSessionInput,
+    on_event: Channel<ChatStreamEnvelope>,
+) -> Result<StartRunAck, IpcError> {
+    state
+        .resume_session_input(input, Arc::new(TauriChannelSink::new(on_event)))
+        .await
+}
+
+/// 幂等跳过指定会话活跃运行当前代的重试退避等待；无等待或 `runId` 不匹配时返回 `{ accepted: false }`。
+#[tauri::command]
+pub fn skip_retry_wait(
+    state: State<'_, ChatRuntime>,
+    input: SkipRetryWaitInput,
+) -> Result<SkipRetryWaitAck, IpcError> {
+    state.skip_retry_wait_input(input)
 }
 
 /// 幂等取消指定会话的活跃运行；不存在、已结束或 `runId` 不匹配时返回 `{ accepted: false }`。

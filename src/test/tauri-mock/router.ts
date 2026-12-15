@@ -1,7 +1,7 @@
 // Tauri 模拟内核组合入口与 IPC 命令路由分发器。
 
 import type { AppInfo } from "../../types/ipc-app-info";
-import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, CopyImageInput, ImageAttachmentInput, PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SaveImageAck, SaveImageInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput } from "../../types/ipc-chat";
+import type { CancelRunInput, ChatMessageDto, CompactSessionInput, ContextStatusDto, CopyImageInput, ImageAttachmentInput, PickImageFilesInput, PickedImageFilesDto, ReadImageFilesInput, RenameSessionInput, ResolveApprovalInput, RewindSessionInput, SaveImageAck, SaveImageInput, SessionAttachmentDto, SessionCompactionDto, SessionIdInput, SessionSummaryDto, SetSessionApprovalModeInput, SetSessionWorkspaceInput, SkipRetryWaitInput } from "../../types/ipc-chat";
 import type { Platform, RememberOption } from "../../types/ipc-common";
 import type { RevokeWorkspaceTrustInput, SaveSecurityPolicyInput, SetWorkspaceContentTrustInput } from "../../types/ipc-policy";
 import type { GetEffectivePromptPreviewInput, GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, OpenPromptAssetsDirInput, PromptAssetDeleteInput, PromptAssetSaveInput, SetSessionPresetInput, UpdatePromptSettingsInput } from "../../types/ipc-prompts";
@@ -11,7 +11,7 @@ import { cloneDto, invalidInput, makeDefaultPromptAssets, makeDefaultSecurityPol
 import { handleRevokeWorkspaceTrust, handleSaveSecurityPolicy, handleSetWorkspaceContentTrust } from "./policy";
 import { applyRefreshedModels, handleRefreshProviderModels, handleSyncProviderModels, handleTestProviderModel } from "./provider-models";
 import { handleApplyChatDefaults, handleDeleteProviderProfile, handleSaveProviderProfile, handleSetActiveModel, handleSetCompactionSettings, handleSetDefaultModelPolicy, handleSetDefaultReasoningEffort, handleSetMaxSteps, handleSetModelFavorite, handleSetReasoningEffort } from "./providers";
-import { concludeRun, handleSendMessage, sendEnvelope } from "./session-stream";
+import { concludeRun, handleResumeSession, handleSendMessage, handleSkipRetryWait, sendEnvelope } from "./session-stream";
 import { handleCancelRun, handleCompactSession, handleDeletePromptAsset, handleDeleteSession, handleGetEffectivePromptPreview, handleGetPromptAssetsSnapshot, handleGetSessionDetail, handleImportSkillDirectory, handleListPresets, handleListSessions, handleOpenPromptAssetsDir, handlePreviewRewind, handleRenameSession, handleResolveApproval, handleRewindSession, handleSavePromptAsset, handleSetSessionApprovalMode, handleSetSessionPreset, handleSetSessionWorkspace, handleUpdatePromptSettings } from "./sessions";
 import { createTerminalController } from "./terminal";
 import type { ActiveMockRun, ChannelPacket, CommandOutcome, MockRuntimeContext, RecordedInvokeCall, TauriEventPluginInternals, TauriInternalsBridge, TauriMockCore, TauriMockCoreConfig } from "./types";
@@ -174,6 +174,8 @@ export function createTauriMockCore(config: TauriMockCoreConfig): TauriMockCore 
     set_session_approval_mode: (a) => handleSetSessionApprovalMode(ctx, a.input as SetSessionApprovalModeInput | undefined),
     resolve_approval: (a) => handleResolveApproval(ctx, a.input as ResolveApprovalInput | undefined),
     send_message: (a) => handleSendMessage(ctx, a),
+    resume_session: (a) => handleResumeSession(ctx, a),
+    skip_retry_wait: (a) => handleSkipRetryWait(ctx, a.input as SkipRetryWaitInput | undefined),
     cancel_run: (a) => handleCancelRun(ctx, a.input as CancelRunInput | undefined),
     preview_rewind: (a) => handlePreviewRewind(ctx, a.input as RewindSessionInput | undefined),
     rewind_session: (a) => handleRewindSession(ctx, a.input as RewindSessionInput | undefined),

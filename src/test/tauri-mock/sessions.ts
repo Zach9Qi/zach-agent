@@ -20,7 +20,7 @@ import type {
 } from "../../types/ipc-chat";
 import type { EffectivePromptPreviewDto, GetEffectivePromptPreviewInput, GetPromptAssetsSnapshotInput, ImportSkillDirectoryInput, ImportSkillDirectoryResultDto, ListPresetsResultDto, OpenPromptAssetsDirInput, PromptAssetDeleteInput, PromptAssetSaveInput, PromptAssetsSnapshotDto, PromptSettingsDto, SetSessionPresetInput, SkillSummaryDto, UpdatePromptSettingsInput } from "../../types/ipc-prompts";
 import { cloneDto, invalidInput } from "./defaults";
-import { concludeRun, isSessionRunning, listSortedSessions, sendEnvelope } from "./session-stream";
+import { clearMockSessionOutcome, concludeRun, isMockResumable, isSessionRunning, listSortedSessions, sendEnvelope } from "./session-stream";
 import type { MockRuntimeContext } from "./types";
 
 function resolveRewindPreviewOverride(
@@ -51,7 +51,7 @@ export function handleGetSessionDetail(
     session: { ...found, isActive: active },
     messages,
     isActive: active,
-    resumable: false,
+    resumable: isMockResumable(ctx, found.id),
     compactions: [...(ctx.compactionsBySession.get(found.id) ?? [])],
     ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
   };
@@ -79,6 +79,7 @@ export function handleDeleteSession(
 ): Promise<DeleteSessionAck> {
   if (!input?.sessionId) return Promise.resolve({ deleted: false });
   const deleted = ctx.sessions.delete(input.sessionId);
+  clearMockSessionOutcome(ctx, input.sessionId);
   ctx.messagesBySession.delete(input.sessionId);
   ctx.compactionsBySession.delete(input.sessionId);
   ctx.contextStatusBySession.delete(input.sessionId);
@@ -98,7 +99,7 @@ export function handleCompactSession(
       session: { ...found, isActive: false },
       messages: [...(ctx.messagesBySession.get(found.id) ?? [])],
       isActive: false,
-      resumable: false,
+      resumable: isMockResumable(ctx, found.id),
       compactions: [...(ctx.compactionsBySession.get(found.id) ?? [])],
       ...(ctxStatus ? { contextStatus: { ...ctxStatus } } : {}),
     },
@@ -398,6 +399,7 @@ export function handleRewindSession(
   if (!target) return Promise.reject(invalidInput("目标消息不存在"));
   const remaining = list.slice(0, targetIdx);
   ctx.messagesBySession.set(input.sessionId, remaining);
+  clearMockSessionOutcome(ctx, input.sessionId);
   const lastTs = remaining.at(-1)?.createdAtMs ?? session.createdAtMs;
   const updatedSession: SessionSummaryDto = { ...session, updatedAtMs: Math.max(session.createdAtMs, lastTs), isActive: false };
   ctx.sessions.set(input.sessionId, updatedSession);
@@ -409,7 +411,7 @@ export function handleRewindSession(
         ? remaining.map((m) => ({ ...m, ...(m.role === "assistant" && !m.status ? { status: "completed" as const } : {}) }))
         : [...remaining],
       isActive: false,
-      resumable: false,
+      resumable: isMockResumable(ctx, input.sessionId),
       compactions: [],
     },
     restoredPrompt: target.content,
