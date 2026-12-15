@@ -174,6 +174,38 @@ describe("Dialog 模态对话框原语", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("调用方 onSubmit 未显式 preventDefault 时，Dialog 仍阻止原生表单提交避免整页重载", () => {
+    const onSubmit = vi.fn();
+    render(
+      <Dialog
+        open
+        title="表单防刷新测试"
+        onClose={() => undefined}
+        onSubmit={() => {
+          onSubmit();
+        }}
+        footer={
+          <Button type="submit" variant="ink">
+            提交
+          </Button>
+        }
+      >
+        <input aria-label="字段" type="text" defaultValue="abc" />
+      </Dialog>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "表单防刷新测试" });
+    const form = dialog.querySelector("form");
+    expect(form).not.toBeNull();
+    if (!form) return;
+
+    const submitEvent = new Event("submit", { bubbles: true, cancelable: true });
+    form.dispatchEvent(submitEvent);
+
+    expect(submitEvent.defaultPrevented).toBe(true);
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
+
   it("closeDisabled 为 true 时禁止通过关闭按钮、遮罩与 Escape 关闭", async () => {
     const user = userEvent.setup({ delay: null });
     render(<DialogHarness closeDisabled />);

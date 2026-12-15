@@ -142,7 +142,14 @@ function TemplateEditDialogBody({
       description={dialogDescription}
       closeDisabled={pending}
       onClose={onClose}
-      {...(isReadonly ? {} : { onSubmit: () => void handleSubmit() })}
+      {...(isReadonly
+        ? {}
+        : {
+            onSubmit: (event) => {
+              event.preventDefault();
+              void handleSubmit();
+            },
+          })}
       footer={
         <div className="space-y-2.5">
           {displayError && (
