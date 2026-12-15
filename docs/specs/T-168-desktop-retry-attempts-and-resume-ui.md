@@ -21,13 +21,14 @@ task: T-168
 
 ## 详细设计
 
-### 1. 重试等待态与中途断流草稿清理
+### 1. 前端服务层接入、重试等待态与中途断流草稿清理
+- `src/services/chat.ts`、`src/test/frontend-hygiene.test.ts` 与 `src/test/tauri-mock/{router,sessions,session-stream,types}.ts`：新增 `resumeSession` 与 `skipRetryWait` Tauri IPC 封装（与 UI 真实消费同 PR 上线，零死导出），同步 `EXPECTED_TAURI_COMMANDS` 与测试 mock。
 - `src/features/chat/timeline/step-reducer.ts` 与 `step-projection.ts`：
   - 消费 `step_attempt_failed`、`step_retry_scheduled` 与 `step_retry_resolved`：记录失败 `Attempt` 明细到当前步，并在 `resetDraft === true` 时同步清空主正文/思考未定稿残字，防止半截文本残留到下次输出。
   - 在步投影模型上维护等待元数据（失败原因、当前尝试/最大尝试、目标唤醒时间戳、可恢复类别），收到 `step_retry_resolved` 后收敛等待态。
 - `src/features/chat/timeline/StepTimeline.tsx`、`StepGroup.tsx`、`StepTimelineRows.tsx`：
-  - 等待态在对应步骤行内展示失败原因、尝试序号、每秒刷新倒计时及「立即重试」（触发 `skip_retry_wait`）和「停止」（触发 `cancel_run`）按钮。
-  - 失败 `Attempt` 记录（实时与历史回放 `TraceStepDto.attempts`）默认折叠在步骤时间轴明细内，展开后显示模型名、耗时/首字耗时与脱敏错误信息。
+  - 等待态在对应步骤行内展示失败原因、尝试序号、每秒刷新倒计时及「立即重试」（触发 `skipRetryWait`）和「停止」（触发 `cancelRun`）按钮。
+  - 失败 `Attempt` 记录（含实时事件、历史回放 `TraceStepDto.attempts` 以及跨 `run_id` 保留的历史失败步）默认折叠在步骤时间轴明细内，展开后显示模型名、耗时/首字耗时与脱敏错误信息。
 
 ### 2. 终态与重启恢复交互
 - `src/features/chat/state/use-chat-stream-runner.ts`、`use-chat-sessions.ts`、`ChatWorkspace.tsx` 与 `message/ChatMessageList.tsx`：

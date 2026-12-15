@@ -23,14 +23,14 @@ updated: 2026-12-15
    - `RateLimitedOrOverloaded`：真 HTTP `429` 与 `529` 过载。
    - `ContextOverflow`：上下文超窗（沿用 `context_length_exceeded` / `model_context_window_exceeded` 判定并继续走既有超窗压缩恢复）。
    - `Fatal`：HTTP `400/401/403/404/422/501`、鉴权失败、配置错误、JSON 畸形及欠费伪 `429`，0 次重试。
-2. `crates/provider-common/src/error.rs` 在判定 `429` 前先识别 `insufficient_quota`、`quota_exceeded`、`billing_hard_limit_reached`、`quota exceeded` 等计费/配额耗尽信号，一律判为 `Fatal` 并规范化错误码（如 `insufficient_quota`），供上层准确识别计费类故障。
-3. `crates/runtime-dto/src/common.rs` 的 `IpcError` 新增脱敏字段 `category: Option<ErrorCategoryDto>`（`Transient | RateLimited | Auth | Billing | ContextOverflow | Fatal`）与 `retry_after_ms: Option<u64>`（`retryable: bool` 由新分类同步派生）。
+2. `crates/provider-common/src/error.rs` 将计费/配额耗尽判定下沉至共享函数 `build_normalized_provider_error`（优先级高于 HTTP `429` 与 `rate_limit_error`，同时覆盖 `map_http_error` 与 `crates/provider-common/src/wire.rs` 的 `parse_sse_error` SSE 内嵌错误帧）：先识别 `insufficient_quota`、`quota_exceeded`、`billing_hard_limit_reached`、`quota exceeded` 等信号，一律判为 `Fatal` 并规范化错误码（如 `insufficient_quota`）。`crates/agent-core/src/accumulator.rs` 同步迁移至四态 `ProviderRecoveryAction`。
+3. `crates/runtime-dto/src/common.rs` 的 `IpcError` 新增脱敏字段 `category: Option<ErrorCategoryDto>`（`#[serde(rename_all = "snake_case")]`：`Transient | RateLimited | Auth | Billing | ContextOverflow | Fatal`）与 `retry_after_ms: Option<u64>`（`retryable: bool` 由新分类同步派生）。`Auth` 同时覆盖 HTTP `401/403` 及无 `status_code` 的 SSE 鉴权错误码（`authentication_error` / `invalid_api_key` / `permission_denied`）；`Billing` 覆盖 `insufficient_quota` / `quota_exceeded` / `billing_hard_limit_reached`。
 
 ### 2. 传输原子化、分阶段超时与连接重建
 
-1. 流式 POST 请求关闭 `provider-common` 内部静默重试（`max_retries = 0`，停用流式路径的多层重试），仅保留 `list_models` 非流式 GET 自己的短重试（`RetryConfig`）。
+1. 流式 POST 请求关闭 `provider-common` 内部静默重试（`max_retries = 0`，停用流式路径的多层重试），仅保留 `list_models` 非流式 GET 自己的短重试（`RetryConfig`）。绕过主步循环直接调用 `provider.stream()` 的上下文摘要路径（`crates/context-manager/src/pipeline/summarize.rs`）显式复用轻量化重试策略（默认最多 `2` 次重试、单次等待封顶 `15_000 ms`、重连前调用 `provider.reset_transport()`，不发射主对话重试流事件），避免关闭传输层重试后自动超窗恢复压缩与手动 `/compact` 出现韧性退化。
 2. `provider-common/src/http.rs` 与 `sse.rs` 补齐三阶段 `StreamTimeoutConfig`：建连 + 响应头超时（默认 `30_000 ms`）、首事件 TTFB 超时（默认 `120_000 ms`）、SSE 事件间空闲超时 `stream_idle_timeout`（默认 `180_000 ms`，超时错误码 `stream_idle_timeout`，归类 `TransientTransport`）。
-3. `provider-common/src/client.rs` 封装 `ResettableHttpClient`（生产路径按工厂重建客户端以避开僵死 HTTP/2 连接池；单测路径提供 `from_fixed_client` 保持注入自定义或 `no_proxy` `reqwest::Client` 的行为不被覆盖）。`agent-core::spi::ModelProvider` 新增默认空实现 `fn reset_transport(&self) {}`，三个流式 provider 覆写为重置各自客户端。
+3. `provider-common/src/client.rs` 封装 `ResettableHttpClient`（生产路径按工厂重建客户端以避开僵死 HTTP/2 连接池；单测路径提供 `from_fixed_client` 保持注入自定义或 `no_proxy` `reqwest::Client` 的行为不被覆盖）。`agent-core::spi::ModelProvider` 新增默认空实现 `fn reset_transport(&self) {}`，三个流式 provider 新增 `with_resettable_client`（保留 `with_client` 包装 `from_fixed_client`）并覆写 `reset_transport()`；`agent-runtime` 的 `RuntimeOrchestrator` 改持 `ResettableHttpClient`，其中 `ChatRuntime::new` 使用工厂重建模式，`ChatRuntime::with_components` 使用 `from_fixed_client` 保护测试与 `e2e_harness` 的无代理客户端。
 
 ### 3. Step 与 Attempt 分离及 `agent-core` 单层重试
 
@@ -68,8 +68,8 @@ StepRetryResolved {
 ### 4. 检查点续跑 `resume_session` 与投影连续性
 
 1. 拆开运行时入口：`send_message` 写入新 `Role::User` 消息并启动回合；`resume_session` 直接从 SQLite 最新已落盘历史继续运行，不追加多余 `Role::User` 消息。
-2. 覆盖四类可续跑状态：LLM 异常失败、用户取消、达到 `max_steps` 上限、App 崩溃重启后的未竟会话（无活跃槽位且最新消息为 `Role::User | Role::Tool` 且末条 `turn_outcome` 非 `Completed`）。`SessionDetailDto` 新增 `resumable: bool`。每次续跑按会话当前最新配置重建 provider，支持用户先在 UI 切换模型或供应商后再点击「重试 / 继续」接力。
-3. `TurnRequest` 新增 `resume_turn: bool` 与 `initial_step_index: u32`：`resume_session` 复用末条 `Role::User` 的 `turn_seq`（置 `pre_persisted_user_seq = Some(turn_seq)` 且不触发 `UserMessagePersisted`，附件已随原消息落盘，直接走常规历史图片水化），`initial_step_index` 取该 `turn_seq` 中已提交 `Assistant` 消息的步数（首步即失败时为 `0`），同时本轮 `steps_completed` 从 `0` 重新起算，确保 `MaxStepsExceeded` 后续跑拥有新一轮 `max_steps` 预算。`session_projection.rs` 投影同一 `turn_seq` 时，若较早 `run_id` 的非 `Completed` trace 未配对任何 `Assistant` 消息且同回合存在更新 `run_id` trace，则忽略该旧存根，确保首步重跑不产生重复用户气泡、空白步或重复失败步。
+2. 覆盖四类可续跑状态：LLM 异常失败、用户取消、达到 `max_steps` 上限、App 崩溃重启后的未竟会话。`SessionDetailDto` 新增 `resumable: bool`，由 `session_projection` 与 `resume_session` 共享单一纯函数判定：无活跃独占槽位、持久化消息存在末条 `Role::User`（记其序号 `last_user_seq`）、末条持久化消息角色为 `Role::User | Role::Tool`，且**按 `turn_seq == last_user_seq` 匹配的有效终态**（沿用 `effective_turn_outcome` 口径）不存在或为 `Failed | Cancelled | MaxStepsExceeded`（即非 `Completed`；既可恢复前轮 `Completed` 后末轮落盘 `User` 即崩溃的场景，也正确拦截 `MaxTokens` 补写 `[Assistant, Tool]` 后已 `Completed` 的轮次）。每次续跑按会话当前最新配置重建 provider，支持用户先在 UI 切换模型或供应商后再点击「重试 / 继续」接力。
+3. `TurnRequest` 新增 `resume_turn: bool` 与 `initial_step_index: u32`：`resume_session` 复用末条 `Role::User` 的 `last_user_seq`（置 `pre_persisted_user_seq = Some(last_user_seq)`，历史附件直接走常规水化）。`agent-core/src/runtime/init.rs` **维持向 `self.hooks` 派发 `AgentEvent::UserMessagePersisted`**（保证 `TurnFileSnapshotHook` 等 Hook 正常锁定 `turn_seq` 锚点，续跑写文件不报内部错）；仅在 `agent-runtime/src/runtime/turn_runner/background.rs` 当 `resume_turn == true` 时过滤不向前端推送 `ChatStreamEvent::UserMessageCommitted`。`initial_step_index` 取当前 `turn_seq` 已落盘 `traces` 的 `max(step_index) + 1`（无 trace 时为 `0`），彻底避免 Path 2 超窗无 `Assistant` 消息步后的步号碰撞；本轮 `steps_completed` 从 `0` 起算，确保 `MaxStepsExceeded` 后续跑拥有新一轮 `max_steps` 预算。`session_projection.rs` **完整保留同 `turn_seq` 下较早 `run_id` 的失败/取消 trace**（沿用 ADR-0017 与既有 `step_alignment.rs` 契约），确保不产生重复用户气泡、前次失败的 `attempts` 审计与 `cost_summary` / `usage` 口径 100% 一致（前端 `StepTimeline` 按展示位序 `displayIndex` 编号）。
 
 ### 5. 桌面端垂直切片 UI（T-168）
 
@@ -88,6 +88,7 @@ StepRetryResolved {
 
 - **保留 `provider-common` 与 `agent-core` 双层重试**：重试次数相乘，且无法隔离半截流输出和记录单步 `Attempt` 时间轴，已放弃。
 - **自动模型降级（Fallback Model）**：静默切模型破坏费用、上下文长度与输出预期，违背显式可控原则，已放弃。
+- **在 `session_projection.rs` 删除较早 `run_id` 失败存根**：会破坏 ADR-0017 既有的跨 `run_id` 失败轨迹契约，并擦除前次运行失败重试的 `attempts` 审计与总费用一致性，已放弃；改为完整保留历史失败步并用 `max(step_index) + 1` 保证步号单调无碰撞。
 - **将未消费 Steer/Follow-up 提前写入 `messages` 表**：污染历史投影与 `Rewind` 锚点，异常停止还需清理，已放弃。
 
 ## 后果（好的和坏的）
@@ -100,5 +101,5 @@ StepRetryResolved {
 - `crates/agent-core/tests/layering.rs` 守卫 `agent-core` 零 `tokio`/`reqwest` 依赖。
 - `provider-common` 单测守卫流式 `max_retries = 0`、三阶段超时映射与欠费伪 `429` 归类 `Fatal`。
 - `agent-core` 与 `storage-sqlite` 单测守卫 4 次重试/60s 封顶、`v15` `attempts_json` 读写与 `skip_retry_wait` / `cancel` 唤醒。
-- `agent-runtime` 单测守卫 `resume_session` 复用 `turn_seq`、四类可恢复判定与 `session_projection` 存根去重。
+- `agent-runtime` 单测守卫 `resume_session` 复用 `turn_seq`、工作区续跑写文件落盘 `file_snapshots`、按 `last_user_seq` 精确对齐的四类可恢复判定（含多轮末轮崩溃）与 `max(step_index) + 1` 连续投影。
 - `src-tauri/tests/config_contract.rs`、`src-tauri/tests/ipc_contract/acl.rs`、`bun run ipc:check` 与 `src/test/frontend-hygiene.test.ts` 守卫 IPC 命令、ACL、TS 契约与零死导出。

@@ -11,9 +11,9 @@ updated: 2026-12-15
 
 | 任务 | 规格 | 风险 | 依赖 | 范围摘要 |
 |---|---|---|---|---|
-| T-166 | [T-166](../../specs/T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - | `ProviderRecoveryAction` 与伪 429 欠费区分；`provider-common` 单次直出、三阶段超时与 `ResettableHttpClient`；`agent-core` `RetryPolicy`/`RetrySleeper`/`RunControl`/单步 `Attempt` 隔离与 3 个内核 `AgentEvent`；`v15` `attempts_json` |
-| T-167 | [T-167](../../specs/T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 | `agent-runtime` 统一 `RunControl`（`cancel` + `skip_retry_wait`）、`resume_session` 入口、四类可续跑判定与 `SessionDetailDto.resumable`、`session_projection` 存根去重、3 个 `ChatStreamEvent` DTO、Tauri IPC 命令与最小 TS 服务消费 |
-| T-168 | [T-168](../../specs/T-168-desktop-retry-attempts-and-resume-ui.md) | medium | T-167 | 重试等待态（原因/次数/倒计时/「立即重试」/「停止」）、中途断流清残字与折叠 `Attempt` 时间轴、四类中断态「重试 / 继续」（含可切换模型提示）及鉴权/欠费仅「前往设置」 |
+| T-166 | [T-166](../../specs/T-166-error-taxonomy-phased-timeouts-attempts-and-retry-engine.md) | high | - | `ProviderRecoveryAction` 与 HTTP/SSE 伪 429 欠费区分；`provider-common` 单次直出、三阶段超时、`ResettableHttpClient`（接入 `RuntimeOrchestrator`）与摘要路径轻量重试；`agent-core` `RetryPolicy`/`RetrySleeper`（注入 `TokioRetrySleeper`）/`RunControl`/单步 `Attempt` 隔离与 3 个内核 `AgentEvent`；`v15` `attempts_json` |
+| T-167 | [T-167](../../specs/T-167-runtime-run-control-resume-session-and-ipc.md) | high | T-166 | `agent-runtime` 统一 `RunControl`（`cancel` + `skip_retry_wait`）、`resume_session` 入口、按 `last_user_seq` 对齐的四类可续跑判定与 `SessionDetailDto.resumable`、保留历史失败步与 `max(step_index)+1` 步号连续性、3 个 `ChatStreamEvent` DTO、Tauri 命令/ACL 与 `ipc:sync` 生成类型对齐 |
+| T-168 | [T-168](../../specs/T-168-desktop-retry-attempts-and-resume-ui.md) | medium | T-167 | 前端 `resumeSession`/`skipRetryWait` 服务接入与 mock/命令清单同步；重试等待态（原因/次数/倒计时/「立即重试」/「停止」）、中途断流清残字与折叠 `Attempt` 时间轴、四类中断态「重试 / 继续」（含可切换模型提示）及鉴权/欠费仅「前往设置」 |
 
 交付顺序：严格按 `T-166 -> T-167 -> T-168` 串行合入，每批独立过 `hx gate`；`T-168` 合并后由人类进行桌面端实测，再开启 Phase 2 规格拆解。
 
