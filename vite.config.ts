@@ -38,7 +38,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     host: devHost,
-    watch: { ignored: ["**/src-tauri/**", "**/target/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/target/**", "**/.harness/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
   build: {

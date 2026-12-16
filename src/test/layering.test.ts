@@ -121,6 +121,7 @@ describe("前端分层：ESLint 配置启用与核心正反冒烟", () => {
     const unknownMsgs = await lint("src/utils/sample.ts", "export const x = 1;\n");
     expect(unknownMsgs.filter((m) => m.ruleId === UNKNOWN_FILE_RULE)).toHaveLength(1);
     expect(await eslint.isPathIgnored(".claude/worktrees/demo/src/app/App.tsx")).toBe(true);
+    expect(await eslint.isPathIgnored(".harness/worktrees/demo/src/app/App.tsx")).toBe(true);
   });
 
   it("正向冒烟：合法跨层引用与 App.tsx 懒加载 dev-only 不被误伤", async () => {
