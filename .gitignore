@@ -25,3 +25,6 @@ secrets/
 
 # Cargo Workspace 构建产物在根目录
 /target/
+
+# xtask Harness 运行态、编译槽缓存与并发 Worktree
+.harness/

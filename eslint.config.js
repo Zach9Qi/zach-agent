@@ -63,7 +63,7 @@ const FORBIDDEN_TYPES_IPC_DYNAMIC_SYNTAX = [
 ];
 
 export default tseslint.config(
-  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results", ".claude"] },
+  { ignores: ["dist", "coverage", "target", "src-tauri", "node_modules", "playwright-report", "test-results", ".claude", ".harness"] },
   // JS 文件（含本配置文件）同样受基础规则约束，避免只校验 ts/tsx 留下盲区。
   {
     files: ["**/*.{js,jsx,mjs,cjs}"],
